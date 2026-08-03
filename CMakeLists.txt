@@ -20,11 +20,17 @@ if (NOT EXISTS "${CMAKE_SOURCE_DIR}/res/glfw-3.4/")
 	file (ARCHIVE_EXTRACT INPUT "${CMAKE_SOURCE_DIR}/downloads/glfw-3.4.zip" DESTINATION "${CMAKE_SOURCE_DIR}/res/")
 			
 endif()
+
+
 project ("vulkanGame")
 
 add_subdirectory ("res/glm/")
 add_subdirectory ("res/glfw-3.4/")
 add_subdirectory ("vulkanGame")
+
+
+
+
 
 file(REMOVE_RECURSE "downloads/")
 # Include sub-projects.
