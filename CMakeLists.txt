@@ -1,6 +1,6 @@
 ﻿# CMakeList.txt : Top-level CMake project file, do global configuration
 # and include sub-projects here.
-#
+
 cmake_minimum_required (VERSION 3.10)
 
 # Enable Hot Reload for MSVC compilers if supported.
@@ -27,10 +27,6 @@ project ("vulkanGame")
 add_subdirectory ("res/glm/")
 add_subdirectory ("res/glfw-3.4/")
 add_subdirectory ("vulkanGame")
-
-
-
-
 
 file(REMOVE_RECURSE "downloads/")
 # Include sub-projects.

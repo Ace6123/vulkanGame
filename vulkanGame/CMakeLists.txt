@@ -14,8 +14,18 @@ target_link_directories (vulkanGame PRIVATE "$ENV{VULKAN_SDK}/Lib/")
 target_link_libraries (vulkanGame PRIVATE "vulkan-1.lib")
 target_link_libraries(vulkanGame PRIVATE glfw)
 
-add_custom_command(TARGET vulkanGame POST_BUILD 
-	COMMAND ${CMAKE_COMMAND} -E copy
-		"${CMAKE_SOURCE_DIR}/shaders/slang.spv"
-		"$<TARGET_FILE_DIR:vulkanGame>/shaders/slang.spv"
+set(SHADER_SOURCE "${CMAKE_SOURCE_DIR}/shaders/shader.slang")
+set(SHADER_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/slang.spv")
+set(SHADER_COMMAND $ENV{VULKAN_SDK}/Bin/slangc.exe "${SHADER_SOURCE}" -target spirv -profile spirv_1_4 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertMain -entry fragMain -o "${SHADER_OUTPUT}")
+
+add_custom_command(
+	OUTPUT "${SHADER_OUTPUT}"
+	COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
+	COMMAND ${SHADER_COMMAND}
+	DEPENDS "${SHADER_SOURCE}"
+	COMMENT "Compiling shaders..."
+	VERBATIM
 )
+add_custom_target(shaders ALL DEPENDS "${SHADER_OUTPUT}")
+add_dependencies(vulkanGame shaders)
+message(${CMAKE_CURRENT_BINARY_DIR})
