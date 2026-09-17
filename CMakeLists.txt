@@ -21,6 +21,11 @@ if (NOT EXISTS "${CMAKE_SOURCE_DIR}/res/glfw-3.4/")
 			
 endif()
 
+if (NOT EXISTS "${CMAKE_SOURCE_DIR}/res/stb-master/")
+	file (DOWNLOAD "https://github.com/nothings/stb/archive/refs/heads/master.zip" "${CMAKE_SOURCE_DIR}/downloads/stb-master.zip")
+	file (ARCHIVE_EXTRACT INPUT "${CMAKE_SOURCE_DIR}/downloads/stb-master.zip" DESTINATION "${CMAKE_SOURCE_DIR}/res/")
+endif()
+
 
 project ("vulkanGame")
 
@@ -29,4 +34,3 @@ add_subdirectory ("res/glfw-3.4/")
 add_subdirectory ("vulkanGame")
 
 file(REMOVE_RECURSE "downloads/")
-# Include sub-projects.
