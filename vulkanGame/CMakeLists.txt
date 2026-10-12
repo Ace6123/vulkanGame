@@ -1,5 +1,5 @@
 ﻿# sub project file
-add_executable (vulkanGame "vulkanGame.cpp" "vulkanGame.h")
+add_executable (vulkanGame "renderer.cpp" "renderer.h" "main.cpp")
 
 if (CMAKE_VERSION VERSION_GREATER 3.12)
   set_property(TARGET vulkanGame PROPERTY CXX_STANDARD 20)
@@ -33,7 +33,7 @@ add_custom_command(
 add_custom_command(TARGET vulkanGame
 	POST_BUILD
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/textures"
-	COMMAND ${CMAKE_COMMAND} -E copy ${textures} ${CMAKE_CURRENT_BINARY_DIR}/textures/
+	COMMAND ${CMAKE_COMMAND} -E copy ${textures} "${CMAKE_CURRENT_BINARY_DIR}/textures/"
 	COMMENT "Moving textures..."
 	VERBATIM
 )

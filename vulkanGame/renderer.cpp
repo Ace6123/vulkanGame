@@ -1,4 +1,6 @@
-﻿#include <algorithm>
+﻿#include "renderer.h"
+
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -44,8 +46,8 @@ import vulkan_hpp
 
 constexpr uint32_t WIDTH = 640;
 constexpr uint32_t HEIGHT = 400;
-const std::filesystem::path  MODEL_PATH{ "textures/viking_room.obj" };
-const std::filesystem::path  TEXTURE_PATH{ "textures/viking_room.png" };
+const std::filesystem::path  MODEL_PATH{ "textures/object.obj" };
+const std::filesystem::path  TEXTURE_PATH{ "textures/thing_texture.png" };
 
 const std::vector<char const*> validationLayers = {
 	"VK_LAYER_KHRONOS_validation"
@@ -57,7 +59,8 @@ constexpr bool enableValidationLayers = false;
 constexpr bool enableValidationLayers = true;
 #endif
 
-constexpr int MAX_FRAMES_IN_FLIGHT = 2;
+static constexpr int MAX_FRAMES_IN_FLIGHT = 2;
+
 
 static std::vector<char> readFile(const std::string& filename) {
 	std::ifstream file(filename, std::ios::ate | std::ios::binary);
@@ -76,29 +79,25 @@ static std::vector<char> readFile(const std::string& filename) {
 	return buffer;
 }
 
-struct Vertex {
-	glm::vec3 pos;
-	glm::vec3 color;
-	glm::vec2 texCoord;
 
-	static vk::VertexInputBindingDescription getBindingDescription()
-	{
-		return { 0, sizeof(Vertex), vk::VertexInputRate::eVertex };
-	}
 
-	static std::array<vk::VertexInputAttributeDescription, 3> getAttributeDescriptions()
-	{
-		return {
-			vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, pos)),
-			vk::VertexInputAttributeDescription(1, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, color)),
-			vk::VertexInputAttributeDescription(2, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, texCoord)),
-		};
-	}
+vk::VertexInputBindingDescription Vertex::getBindingDescription()
+{
+	return { 0, sizeof(Vertex), vk::VertexInputRate::eVertex };
+}
 
-	bool operator==(Vertex const& other) const {
+std::array<vk::VertexInputAttributeDescription, 3> Vertex::getAttributeDescriptions()
+{
+	return {
+		vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, pos)),
+		vk::VertexInputAttributeDescription(1, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, color)),
+		vk::VertexInputAttributeDescription(2, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, texCoord)),
+	};
+}
+
+	bool Vertex::operator==(Vertex const& other) const {
 		return pos == other.pos and color == other.color and texCoord == other.texCoord;
 	}
-};
 
 namespace std {
 	template<> struct hash<Vertex> {
@@ -108,43 +107,17 @@ namespace std {
 	};
 }
 
-struct UniformBufferObject {
-	glm::mat4 model;
-	glm::mat4 view;
-	glm::mat4 proj;
-};
-
-std::vector<Vertex> vertices{};
-
-std::vector<uint32_t> indices{};
-
-class vulkanGame {
-public:
-	void run() {
-		initWindow();
-		initVulkan();
-		mainLoop();
-		cleanup();
+	void renderer::cleanup() {
+		device.waitIdle();
+		cleanupSwapChain();
 	}
 
-private:
-	void initWindow() {
-		glfwInit();
 
-		glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-		glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
-
-		window = glfwCreateWindow(WIDTH, HEIGHT, "My vulkan game", nullptr, nullptr);
-		glfwSetWindowUserPointer(window, this);
-		glfwSetFramebufferSizeCallback(window, framebufferResizeCallback);
+	void renderer::setWindow(GLFWwindow* owindow) {
+		window = owindow;
 	}
 
-	static void framebufferResizeCallback(GLFWwindow* window, int width, int height) {
-		auto app = reinterpret_cast<vulkanGame*>(glfwGetWindowUserPointer(window));
-		app->frameBufferResized = true;
-	}
-
-	void initVulkan() {
+	void renderer::initVulkan() {
 		createInstance();
 		setupDebugMessenger();
 		createSurface();
@@ -169,14 +142,109 @@ private:
 		createSyncObjects();
 	}
 
-	void loadModel() {
+	void renderer::drawFrame(glm::vec3 const& cameraPos, glm::vec3 const& cameraFront, glm::vec3 const& cameraUp) {
+		auto fenceResult = device.waitForFences(*inFlightFences[frameIndex], vk::True, UINT64_MAX);
+		if (fenceResult != vk::Result::eSuccess) {
+			throw std::runtime_error("failed to wait for fence!");
+		}
+
+		auto [result, imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *presentCompleteSemaphores[frameIndex], nullptr);
+
+		if (result == vk::Result::eErrorOutOfDateKHR) {
+			recreateSwapChain();
+			return;
+		}
+		if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR) {
+			assert(result == vk::Result::eSuccess && result != vk::Result::eNotReady);
+			throw std::runtime_error("failed to acquire swap chain image!");
+		}
+
+		updateUniformBuffer(frameIndex, cameraPos, cameraFront, cameraUp);
+
+		device.resetFences(*inFlightFences[frameIndex]);
+
+		commandBuffers[frameIndex].reset();
+		recordCommandBuffer(imageIndex);
+
+		vk::PipelineStageFlags waitDestinationStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput);
+		const vk::SubmitInfo submitInfo{
+			.waitSemaphoreCount = 1,
+			.pWaitSemaphores = &*presentCompleteSemaphores[frameIndex],
+			.pWaitDstStageMask = &waitDestinationStageMask,
+			.commandBufferCount = 1,
+			.pCommandBuffers = &*commandBuffers[frameIndex],
+			.signalSemaphoreCount = 1,
+			.pSignalSemaphores = &*renderFinishedSemaphores[imageIndex]
+		};
+
+		queue.submit(submitInfo, *inFlightFences[frameIndex]);
+
+		const vk::PresentInfoKHR presentInfoKHR{
+			.waitSemaphoreCount = 1,
+			.pWaitSemaphores = &*renderFinishedSemaphores[imageIndex],
+			.swapchainCount = 1,
+			.pSwapchains = &*swapChain,
+			.pImageIndices = &imageIndex
+		};
+
+		result = queue.presentKHR(presentInfoKHR);
+		if ((result == vk::Result::eSuboptimalKHR) || (result == vk::Result::eErrorOutOfDateKHR) || frameBufferResized) {
+			frameBufferResized = false;
+			recreateSwapChain();
+		}
+		else {
+			assert(result == vk::Result::eSuccess);
+		}
+
+		frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
+	}
+
+	void renderer::initWindow() {
+		glfwInit();
+
+		glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+		glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+
+		window = glfwCreateWindow(WIDTH, HEIGHT, "My vulkan game", nullptr, nullptr);
+		glfwSetWindowUserPointer(window, this);
+		glfwSetFramebufferSizeCallback(window, framebufferResizeCallback);
+		if (glfwRawMouseMotionSupported()) {
+			glfwSetInputMode(window, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+		}
+		else {
+			throw std::runtime_error("your computer does not support raw mouse data");
+		}
+		glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+	}
+
+	void renderer::framebufferResizeCallback(GLFWwindow* window, int width, int height) {
+		auto app = reinterpret_cast<renderer*>(glfwGetWindowUserPointer(window));
+		app->frameBufferResized = true;
+	} 
+
+	void renderer::load(std::filesystem::path models, std::filesystem::path textures) {
+		for (auto const& file : std::filesystem::directory_iterator(models)) {
+			modelsToload.emplace_back(file.path());
+		}
+		for (auto const& file : std::filesystem::directory_iterator(textures)) {
+			texturesToLoad.emplace_back(file.path());
+		}
+	}
+
+	void renderer::loadModel() {
 		tinyobj::attrib_t attrib{};
 		std::vector<tinyobj::shape_t> shapes{};
 		std::vector<tinyobj::material_t> materials{};
 		std::string warn{}, err{};
 
-		if (!tinyobj::LoadObj(&attrib, &shapes, &materials, &warn, &err, MODEL_PATH.string().c_str())) {
+
+		std::string baseDir = MODEL_PATH.parent_path().string();
+		if (!tinyobj::LoadObj(&attrib, &shapes, &materials, &warn, &err, MODEL_PATH.string().c_str(), baseDir.c_str())) {
 			throw std::runtime_error(warn + err);
+		}
+
+		if (!warn.empty()) {
+			std::cerr << "tinyobj warning: " << warn << std::endl;
 		}
 
 		std::unordered_map<Vertex, uint32_t> uniqueVertices{};
@@ -188,8 +256,8 @@ private:
 
 				vertex.pos = {
 					attrib.vertices.at(3 * index.vertex_index + 0),
-					attrib.vertices.at(3 * index.vertex_index + 1),
-					attrib.vertices.at(3 * index.vertex_index + 2)
+					-attrib.vertices.at(3 * index.vertex_index + 2),
+					attrib.vertices.at(3 * index.vertex_index + 1)
 				};
 
 				vertex.texCoord = {
@@ -208,13 +276,13 @@ private:
 		}
 	}
 
-	vk::Format findDepthFormat() {
+	vk::Format renderer::findDepthFormat() {
 		return findSupportedFormat({ vk::Format::eD32Sfloat, vk::Format::eD32SfloatS8Uint, vk::Format::eD24UnormS8Uint },
 			vk::ImageTiling::eOptimal,
 			vk::FormatFeatureFlagBits::eDepthStencilAttachment);
 	}
 
-	vk::Format findSupportedFormat(const std::vector<vk::Format>& candidates, vk::ImageTiling tiling, vk::FormatFeatureFlags features) {
+	vk::Format renderer::findSupportedFormat(const std::vector<vk::Format>& candidates, vk::ImageTiling tiling, vk::FormatFeatureFlags features) {
 		for (const auto format : candidates) {
 			vk::FormatProperties props = physicalDevice.getFormatProperties(format);
 			if (((tiling == vk::ImageTiling::eLinear) and ((props.linearTilingFeatures & features) == features)) or
@@ -226,14 +294,14 @@ private:
 		throw std::runtime_error("failed to find supported format!");
 	}
 
-	void createDepthResources() {
+	void renderer::createDepthResources() {
 		vk::Format depthFormat = findDepthFormat();
 
 		std::tie(depthImage, depthImageMemory) = createImage(swapChainExtent.width, swapChainExtent.height, depthFormat, vk::ImageTiling::eOptimal, vk::ImageUsageFlagBits::eDepthStencilAttachment, vk::MemoryPropertyFlagBits::eDeviceLocal);
 		depthImageView = createImageView(depthImage, depthFormat, vk::ImageAspectFlagBits::eDepth);
 	}
 
-	void createTextureSampler() {
+	void renderer::createTextureSampler() {
 		vk::PhysicalDeviceProperties properties = physicalDevice.getProperties();
 		vk::SamplerCreateInfo        samplerInfo{ .magFilter = vk::Filter::eLinear,
 												 .minFilter = vk::Filter::eLinear,
@@ -249,11 +317,11 @@ private:
 		textureSampler = vk::raii::Sampler(device, samplerInfo);
 	}
 
-	void createTextureImageView() {
-		textureImageView = createImageView(*textureImage, vk::Format::eR8G8B8A8Srgb);
+	void renderer::createTextureImageView() {
+		textureImageView = createImageView(*textureImage, vk::Format::eR8G8B8A8Srgb, vk::ImageAspectFlagBits::eColor);
 	}
 
-	void copyBufferToImage(vk::raii::CommandBuffer& commandBuffer, const vk::raii::Buffer& buffer, vk::raii::Image& image, uint32_t width, uint32_t height) {
+	void renderer::copyBufferToImage(vk::raii::CommandBuffer& commandBuffer, const vk::raii::Buffer& buffer, vk::raii::Image& image, uint32_t width, uint32_t height) {
 		vk::BufferImageCopy region{ .bufferOffset = 0,
 						   .bufferRowLength = 0,
 						   .bufferImageHeight = 0,
@@ -263,7 +331,7 @@ private:
 		commandBuffer.copyBufferToImage(buffer, image, vk::ImageLayout::eTransferDstOptimal, region);
 	}
 
-	void transitionImageLayout(vk::raii::CommandBuffer& commandBuffer, const vk::raii::Image& image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout) {
+	void renderer::transitionImageLayout(vk::raii::CommandBuffer& commandBuffer, const vk::raii::Image& image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout) {
 		vk::ImageMemoryBarrier barrier{
 			.oldLayout = oldLayout,
 			.newLayout = newLayout,
@@ -296,7 +364,7 @@ private:
 		commandBuffer.pipelineBarrier(sourceStage, destinationStage, {}, {}, {}, barrier);
 	}
 
-	vk::raii::CommandBuffer beginSingleTimeCommands() {
+	vk::raii::CommandBuffer renderer::beginSingleTimeCommands() {
 		vk::CommandBufferAllocateInfo allocInfo{
 			.commandPool = commandPool,
 			.level = vk::CommandBufferLevel::ePrimary,
@@ -313,7 +381,7 @@ private:
 		return std::move(commandBuffer);
 	}
 
-	void endSingleTimeCommands(vk::raii::CommandBuffer&& commandBuffer) {
+	void renderer::endSingleTimeCommands(vk::raii::CommandBuffer&& commandBuffer) {
 		commandBuffer.end();
 
 		vk::SubmitInfo submitInfo{
@@ -324,7 +392,7 @@ private:
 		queue.waitIdle();
 	}
 
-	void createTextureImage() {
+	void renderer::createTextureImage() {
 		int texWidth{}, texHeight{}, texChannels{};
 		std::cout << "looking for textures at: " << std::filesystem::absolute(std::filesystem::path("textures/")) << std::endl;
 		stbi::stbi_uc* pixels = stbi::stbi_load(TEXTURE_PATH.string().c_str(), &texWidth, &texHeight, &texChannels, stbi::STBI_rgb_alpha);
@@ -355,7 +423,7 @@ private:
 		endSingleTimeCommands(std::move(commandBuffer));
 	}
 
-	std::pair<vk::raii::Image, vk::raii::DeviceMemory> createImage(uint32_t width, uint32_t height, vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::MemoryPropertyFlags properties) {
+	std::pair<vk::raii::Image, vk::raii::DeviceMemory> renderer::createImage(uint32_t width, uint32_t height, vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::MemoryPropertyFlags properties) {
 		vk::ImageCreateInfo imageInfo{
 			.imageType = vk::ImageType::e2D,
 			.format = format,
@@ -382,7 +450,7 @@ private:
 		return { std::move(image), std::move(imageMemory) };
 	}
 
-	void createDescriptorSets() {
+	void renderer::createDescriptorSets() {
 		std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptorSetLayout);
 		vk::DescriptorSetAllocateInfo        allocInfo{
 			.descriptorPool = descriptorPool,
@@ -413,7 +481,7 @@ private:
 		}
 	}
 
-	void createDescriptorPool() {
+	void renderer::createDescriptorPool() {
 		std::array<vk::DescriptorPoolSize, 2> poolSize{ {{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = MAX_FRAMES_IN_FLIGHT},
 														{.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_FRAMES_IN_FLIGHT}} };
 		vk::DescriptorPoolCreateInfo          poolInfo{ .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
@@ -423,7 +491,7 @@ private:
 		descriptorPool = vk::raii::DescriptorPool(device, poolInfo);
 	}
 
-	void createUniformBuffers() {
+	void renderer::createUniformBuffers() {
 		for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 			vk::DeviceSize bufferSize = sizeof(UniformBufferObject);
 			auto [buffer, bufferMem] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eUniformBuffer, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
@@ -433,7 +501,7 @@ private:
 		}
 	}
 
-	void createDescriptorSetLayout() {
+	void renderer::createDescriptorSetLayout() {
 		std::array<vk::DescriptorSetLayoutBinding, 2> bindings{
 			{{.binding = 0, .descriptorType = vk::DescriptorType::eUniformBuffer, .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eVertex},
 			 {.binding = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eFragment}} };
@@ -442,7 +510,7 @@ private:
 		descriptorSetLayout = vk::raii::DescriptorSetLayout(device, layoutInfo);
 	}
 
-	void createIndexBuffer() {
+	void renderer::createIndexBuffer() {
 		vk::DeviceSize bufferSize = sizeof(indices[0]) * indices.size();
 
 		auto [stagingBuffer, stagingBufferMemory] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eTransferSrc, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
@@ -456,7 +524,7 @@ private:
 		copyBuffer(stagingBuffer, indexBuffer, bufferSize);
 	}
 
-	std::pair<vk::raii::Buffer, vk::raii::DeviceMemory> createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, vk::MemoryPropertyFlags properties) {
+	std::pair<vk::raii::Buffer, vk::raii::DeviceMemory> renderer::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, vk::MemoryPropertyFlags properties) {
 		vk::BufferCreateInfo bufferInfo{
 			.size = size,
 			.usage = usage,
@@ -476,7 +544,7 @@ private:
 		return { std::move(buffer), std::move(bufferMemory) };
 	}
 
-	uint32_t findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) {
+	uint32_t renderer::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) {
 		vk::PhysicalDeviceMemoryProperties memProperties = physicalDevice.getMemoryProperties();
 
 		for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
@@ -487,7 +555,7 @@ private:
 		throw std::runtime_error("failed to find subtible memory type");
 	}
 
-	void createVertexBuffer() {
+	void renderer::createVertexBuffer() {
 		vk::DeviceSize bufferSize = sizeof(vertices[0]) * vertices.size();
 
 		auto [stagingBuffer, stagingBufferMemory] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eTransferSrc, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
@@ -499,18 +567,18 @@ private:
 		copyBuffer(stagingBuffer, vertexBuffer, bufferSize);
 	}
 
-	void copyBuffer(vk::raii::Buffer& srcBuffer, vk::raii::Buffer& dstBuffer, vk::DeviceSize size) {
+	void renderer::copyBuffer(vk::raii::Buffer& srcBuffer, vk::raii::Buffer& dstBuffer, vk::DeviceSize size) {
 		vk::raii::CommandBuffer commandCopyBuffer = beginSingleTimeCommands();
 		commandCopyBuffer.copyBuffer(*srcBuffer, *dstBuffer, vk::BufferCopy({ .size = size }));
 		endSingleTimeCommands(std::move(commandCopyBuffer));
 	}
 
-	void cleanupSwapChain() {
+	void renderer::cleanupSwapChain() {
 		swapChainImageViews.clear();
 		swapChain = nullptr;
 	}
 
-	void recreateSwapChain() {
+	void renderer::recreateSwapChain() {
 		int width = 0, height = 0;
 		while (width == 0 or height == 0) {
 			glfwGetFramebufferSize(window, &width, &height);
@@ -525,7 +593,7 @@ private:
 		createDepthResources();
 	}
 
-	void createSyncObjects() {
+	void renderer::createSyncObjects() {
 		assert(presentCompleteSemaphores.empty() && renderFinishedSemaphores.empty() && inFlightFences.empty());
 
 		for (size_t i = 0; i < swapChainImages.size(); i++) {
@@ -539,7 +607,7 @@ private:
 
 	}
 
-	void transition_image_layout(
+	void renderer::transition_image_layout(
 		vk::Image               image,
 		vk::ImageLayout         old_layout,
 		vk::ImageLayout         new_layout,
@@ -572,7 +640,7 @@ private:
 		commandBuffers[frameIndex].pipelineBarrier2(dependency_info);
 	}
 
-	void recordCommandBuffer(uint32_t imageIndex) {
+	void renderer::recordCommandBuffer(uint32_t imageIndex) {
 		auto& commandBuffer = commandBuffers[frameIndex];
 		commandBuffer.begin({});
 
@@ -646,7 +714,7 @@ private:
 		commandBuffer.end();
 	}
 
-	void createCommandBuffer() {
+	void renderer::createCommandBuffer() {
 		vk::CommandBufferAllocateInfo allocInfo{
 			.commandPool = commandPool,
 			.level = vk::CommandBufferLevel::ePrimary,
@@ -656,7 +724,7 @@ private:
 		commandBuffers = vk::raii::CommandBuffers(device, allocInfo);
 	}
 
-	void createCommandPool() {
+	void renderer::createCommandPool() {
 		vk::CommandPoolCreateInfo poolInfo{
 			.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
 			.queueFamilyIndex = queueIndex
@@ -665,7 +733,7 @@ private:
 		commandPool = vk::raii::CommandPool(device, poolInfo);
 	}
 
-	void createGraphicsPipeline() {
+	void renderer::createGraphicsPipeline() {
 		vk::raii::ShaderModule shaderModule = createShaderModule(readFile("shaders/slang.spv"));
 		vk::PipelineShaderStageCreateInfo vertShaderStageInfo{
 			.stage = vk::ShaderStageFlagBits::eVertex,
@@ -780,7 +848,7 @@ private:
 
 	}
 
-	[[nodiscard]] vk::raii::ShaderModule createShaderModule(const std::vector<char>& code) const {
+	[[nodiscard]] vk::raii::ShaderModule renderer::createShaderModule(const std::vector<char>& code) const {
 		vk::ShaderModuleCreateInfo createInfo{
 			.codeSize = code.size() * sizeof(char),
 			.pCode = reinterpret_cast<const uint32_t*>(code.data())
@@ -793,7 +861,7 @@ private:
 		return shaderModule;
 	}
 
-	vk::raii::ImageView createImageView(vk::Image const& image, vk::Format format, vk::ImageAspectFlagBits aspectFlags = vk::ImageAspectFlagBits::eColor) {
+	vk::raii::ImageView renderer::createImageView(vk::Image const& image, vk::Format format, vk::ImageAspectFlagBits aspectFlags) {
 		vk::ImageViewCreateInfo viewInfo{
 			.image = image,
 			.viewType = vk::ImageViewType::e2D,
@@ -802,17 +870,17 @@ private:
 		return vk::raii::ImageView(device, viewInfo);
 	}
 
-	void createImageViews() {
+	void renderer::createImageViews() {
 		assert(swapChainImageViews.empty());
 
 		swapChainImageViews.reserve(swapChainImages.size());
 		for (auto& image : swapChainImages)
 		{
-			swapChainImageViews.emplace_back(createImageView(image, swapChainSurfaceFormat.format));
+			swapChainImageViews.emplace_back(createImageView(image, swapChainSurfaceFormat.format, vk::ImageAspectFlagBits::eColor));
 		}
 	}
 
-	void createSwapChain() {
+	void renderer::createSwapChain() {
 		vk::SurfaceCapabilitiesKHR surfaceCapabilities = physicalDevice.getSurfaceCapabilitiesKHR(*surface);
 		swapChainExtent = chooseSwapExtent(surfaceCapabilities);
 		uint32_t minImageCount = chooseSwapMinImageCount(surfaceCapabilities);
@@ -842,7 +910,7 @@ private:
 		swapChainImages = swapChain.getImages();
 	}
 
-	void createSurface() {
+	void renderer::createSurface() {
 		VkSurfaceKHR _surface;
 		if (glfwCreateWindowSurface(*instance, window, nullptr, &_surface) != 0) {
 			throw std::runtime_error("failed to create window surface!");
@@ -850,7 +918,7 @@ private:
 		surface = vk::raii::SurfaceKHR(instance, _surface);
 	}
 
-	void createLogicalDevice() {
+	void renderer::createLogicalDevice() {
 		std::vector<vk::QueueFamilyProperties> queueFamilyProperties = physicalDevice.getQueueFamilyProperties();
 
 		for (uint32_t qfpIndex = 0; qfpIndex < queueFamilyProperties.size(); qfpIndex++) {
@@ -888,16 +956,17 @@ private:
 		queue = vk::raii::Queue(device, queueIndex, 0);
 	}
 
-	void pickPhysicalDevice() {
+	void renderer::pickPhysicalDevice() {
 		std::vector<vk::raii::PhysicalDevice> physicalDevices = instance.enumeratePhysicalDevices();
 		auto const devIter = std::ranges::find_if(physicalDevices, [&](auto const& physicalDevice) { return isDeviceSuitable(physicalDevice); });
 		if (devIter == physicalDevices.end()) {
 			throw std::runtime_error("failed to find a sutible GPU!");
 		}
 		physicalDevice = *devIter;
+		deviceName = physicalDevice.getProperties().deviceName;
 	}
 
-	bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice)
+	bool renderer::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice)
 	{
 		// Check if the physicalDevice supports the Vulkan 1.3 API version
 		bool supportsVulkan1_3 = physicalDevice.getProperties().apiVersion >= VK_API_VERSION_1_3;
@@ -935,7 +1004,7 @@ private:
 		return supportsVulkan1_3 && supportsGraphicsAndPresent && supportsAllRequiredExtensions && supportsRequiredFeatures;
 	}
 
-	void setupDebugMessenger() {
+	void renderer::setupDebugMessenger() {
 		if (!enableValidationLayers) return;
 
 		vk::DebugUtilsMessageSeverityFlagsEXT severityFlags(vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning |
@@ -948,94 +1017,32 @@ private:
 		debugMessenger = instance.createDebugUtilsMessengerEXT(debugUtilsMessengerCreateInfoEXT);
 	}
 
-	void mainLoop() {
-		while (!glfwWindowShouldClose(window)) {
-			glfwPollEvents();
-			drawFrame();
-		}
+	void renderer::mainLoop() {
 
 		device.waitIdle();
 	}
 
-	void drawFrame() {
-		auto fenceResult = device.waitForFences(*inFlightFences[frameIndex], vk::True, UINT64_MAX);
-		if (fenceResult != vk::Result::eSuccess) {
-			throw std::runtime_error("failed to wait for fence!");
-		}
+	
 
-		auto [result, imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *presentCompleteSemaphores[frameIndex], nullptr);
-
-		if (result == vk::Result::eErrorOutOfDateKHR) {
-			recreateSwapChain();
-			return;
-		}
-		if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR) {
-			assert(result == vk::Result::eSuccess && result != vk::Result::eNotReady);
-			throw std::runtime_error("failed to acquire swap chain image!");
-		}
-
-		updateUniformBuffer(frameIndex);
-
-		device.resetFences(*inFlightFences[frameIndex]);
-
-		commandBuffers[frameIndex].reset();
-		recordCommandBuffer(imageIndex);
-
-		vk::PipelineStageFlags waitDestinationStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput);
-		const vk::SubmitInfo submitInfo{
-			.waitSemaphoreCount = 1,
-			.pWaitSemaphores = &*presentCompleteSemaphores[frameIndex],
-			.pWaitDstStageMask = &waitDestinationStageMask,
-			.commandBufferCount = 1,
-			.pCommandBuffers = &*commandBuffers[frameIndex],
-			.signalSemaphoreCount = 1,
-			.pSignalSemaphores = &*renderFinishedSemaphores[imageIndex]
-		};
-
-		queue.submit(submitInfo, *inFlightFences[frameIndex]);
-
-		const vk::PresentInfoKHR presentInfoKHR{
-			.waitSemaphoreCount = 1,
-			.pWaitSemaphores = &*renderFinishedSemaphores[imageIndex],
-			.swapchainCount = 1,
-			.pSwapchains = &*swapChain,
-			.pImageIndices = &imageIndex
-		};
-
-		result = queue.presentKHR(presentInfoKHR);
-		if ((result == vk::Result::eSuboptimalKHR) || (result == vk::Result::eErrorOutOfDateKHR) || frameBufferResized) {
-			frameBufferResized = false;
-			recreateSwapChain();
-		}
-		else {
-			assert(result == vk::Result::eSuccess);
-		}
-
-		frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
-	}
-
-	void updateUniformBuffer(uint32_t currentImage) {
+	void renderer::updateUniformBuffer(uint32_t currentImage, glm::vec3 const& cameraPos, glm::vec3 const& cameraFront, glm::vec3 const& cameraUp) {
 		static auto startTime = std::chrono::high_resolution_clock::now();
 
 		auto currentTime = std::chrono::high_resolution_clock::now();
 		float time = std::chrono::duration<float, std::chrono::seconds::period>(currentTime - startTime).count();
 
 		UniformBufferObject ubo{};
-		ubo.model = glm::rotate(glm::mat4(1.0f), time * glm::radians(90.0f), glm::normalize(glm::vec3(0.0f, 0.0f, 1.0f)));ubo.view = glm::lookAt(glm::vec3(2.0f, 2.0f, 2.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-		ubo.proj = glm::perspective(glm::radians(45.0f), static_cast<float>(swapChainExtent.width) / static_cast<float>(swapChainExtent.height), 0.1f, 10.0f);
+		ubo.model = glm::mat4(1.0f);
+		ubo.view = glm::lookAt(cameraPos, cameraPos + cameraFront, cameraUp);
+		ubo.proj = glm::perspective(glm::radians(45.0f), static_cast<float>(swapChainExtent.width) / static_cast<float>(swapChainExtent.height), 0.1f, 10000000000000000.0f);
 		ubo.proj[1][1] *= -1;
+		
+		
 		memcpy(uniformBuffersMapped[currentImage], &ubo, sizeof(ubo));
 	}
 
-	void cleanup() {
-		cleanupSwapChain();
 
-		glfwDestroyWindow(window);
 
-		glfwTerminate();
-	}
-
-	void createInstance() {
+	void renderer::createInstance() {
 		constexpr vk::ApplicationInfo appInfo{ .pApplicationName = "My vulkan game",
 											  .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
 											  .pEngineName = "No Engine",
@@ -1084,7 +1091,7 @@ private:
 
 	}
 
-	std::vector<const char*> getRequiredInstanceExtensions() {
+	std::vector<const char*> renderer::getRequiredInstanceExtensions() {
 		uint32_t glfwExtensionCount = 0;
 		auto glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
 
@@ -1096,7 +1103,7 @@ private:
 		return extensions;
 	}
 
-	static VKAPI_ATTR vk::Bool32 VKAPI_CALL debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT serverity,
+	VKAPI_ATTR vk::Bool32 VKAPI_CALL renderer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT serverity,
 		vk::DebugUtilsMessageTypeFlagsEXT type,
 		const vk::DebugUtilsMessengerCallbackDataEXT* pCallbackData,
 		void* pUserData) {
@@ -1106,20 +1113,20 @@ private:
 		return vk::False;
 	}
 
-	vk::SurfaceFormatKHR chooseSwapSurfaceFormat(std::vector<vk::SurfaceFormatKHR> const& availableFormats) {
+	vk::SurfaceFormatKHR renderer::chooseSwapSurfaceFormat(std::vector<vk::SurfaceFormatKHR> const& availableFormats) {
 		const auto formatIt = std::ranges::find_if(availableFormats,
 			[](const auto& format) { return format.format == vk::Format::eB8G8R8A8Srgb && format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear; });
 		return formatIt != availableFormats.end() ? *formatIt : availableFormats[0];
 	}
 
-	vk::PresentModeKHR chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const& availablePresentModes) {
+	vk::PresentModeKHR renderer::chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const& availablePresentModes) {
 		assert(std::ranges::any_of(availablePresentModes, [](auto presentMode) { return presentMode == vk::PresentModeKHR::eFifo; }));
 		return std::ranges::any_of(availablePresentModes, [](const vk::PresentModeKHR value) { return vk::PresentModeKHR::eMailbox == value; }) ?
 			vk::PresentModeKHR::eMailbox :
 			vk::PresentModeKHR::eFifo;
 	}
 
-	vk::Extent2D chooseSwapExtent(vk::SurfaceCapabilitiesKHR const& capabilities) {
+	vk::Extent2D renderer::chooseSwapExtent(vk::SurfaceCapabilitiesKHR const& capabilities) {
 		if (capabilities.currentExtent.width != std::numeric_limits<uint32_t>::max()) {
 			return capabilities.currentExtent;
 		}
@@ -1132,7 +1139,7 @@ private:
 		};
 	}
 
-	uint32_t chooseSwapMinImageCount(vk::SurfaceCapabilitiesKHR const& surfaceCapabilities) {
+	uint32_t renderer::chooseSwapMinImageCount(vk::SurfaceCapabilitiesKHR const& surfaceCapabilities) {
 		auto minImageCount = std::max(3u, surfaceCapabilities.minImageCount);
 		if ((0 < surfaceCapabilities.maxImageCount) && (surfaceCapabilities.maxImageCount < minImageCount)) {
 			minImageCount = surfaceCapabilities.maxImageCount;
@@ -1140,75 +1147,6 @@ private:
 		return minImageCount;
 	}
 
-private:
-	std::vector<const char*> requiredDeviceExtension = { vk::KHRSwapchainExtensionName };
-
-	GLFWwindow* window{ nullptr };
-
-	vk::raii::Context context{};
-	vk::raii::Instance instance{ nullptr };
-	vk::raii::DebugUtilsMessengerEXT debugMessenger{ nullptr };
-	vk::raii::SurfaceKHR surface{ nullptr };
-
-	vk::raii::PhysicalDevice physicalDevice{ nullptr };
-	vk::raii::Device device{ nullptr };
-
-	uint32_t queueIndex =  ~0; // won't work with angle brakets for some reason
-	uint32_t frameIndex{ 0 };
-
-	vk::raii::Queue queue{ nullptr };
-
-	vk::raii::SwapchainKHR swapChain{ nullptr };
-	std::vector<vk::Image> swapChainImages{};
-	vk::SurfaceFormatKHR swapChainSurfaceFormat{};
-	vk::Extent2D swapChainExtent{};
-	std::vector<vk::raii::ImageView> swapChainImageViews{};
-
-	vk::raii::DescriptorSetLayout descriptorSetLayout{ nullptr };
-	vk::raii::PipelineLayout pipelineLayout{ nullptr };
-	vk::raii::Pipeline graphicsPipeline{ nullptr };;
-
-	vk::raii::CommandPool commandPool{ nullptr };
-	std::vector<vk::raii::CommandBuffer> commandBuffers{};
-
-	std::vector<vk::raii::Semaphore> presentCompleteSemaphores{};
-	std::vector<vk::raii::Semaphore> renderFinishedSemaphores{};
-	std::vector<vk::raii::Fence> inFlightFences{};
-
-	bool frameBufferResized{ false };
-
-	vk::raii::Buffer vertexBuffer{ nullptr };
-	vk::raii::DeviceMemory vertexBufferMemory{ nullptr };
-	vk::raii::Buffer indexBuffer{ nullptr };
-	vk::raii::DeviceMemory indexBufferMemory{ nullptr };
-
-	std::vector<vk::raii::Buffer> uniformBuffers{};
-	std::vector<vk::raii::DeviceMemory> uniformBuffersMemory{};
-	std::vector<void*> uniformBuffersMapped{};
-
-	vk::raii::DescriptorPool descriptorPool{ nullptr };
-	std::vector<vk::raii::DescriptorSet> descriptorSets{};
-
-	vk::raii::Image textureImage{ nullptr };
-	vk::raii::DeviceMemory textureImageMemory{ nullptr };
-	vk::raii::ImageView textureImageView{ nullptr };
-	vk::raii::Sampler textureSampler{ nullptr };
-
-	vk::raii::Image depthImage{ nullptr };
-	vk::raii::DeviceMemory depthImageMemory{ nullptr };
-	vk::raii::ImageView depthImageView{ nullptr };
-};
-
-int main() {
-	try {
-		vulkanGame app;
-		app.run();
+	vk::ArrayWrapper1D<char, 256Ui64> renderer::getDeviceName() const {
+		return deviceName;
 	}
-	catch (const std::exception& e) {
-		std::cerr << e.what() << std::endl;
-		std::cin.get();
-		return EXIT_FAILURE;
-	}
-
-	return EXIT_SUCCESS;
-}
