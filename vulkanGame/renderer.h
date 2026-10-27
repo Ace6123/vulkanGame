@@ -41,16 +41,19 @@ struct UniformBufferObject {
 	glm::mat4 model;
 	glm::mat4 view;
 	glm::mat4 proj;
+	glm::mat4 normalMatrix;
+	glm::vec4 lightDir;
 };
 
 struct Vertex {
 	glm::vec3 pos;
 	glm::vec3 color;
 	glm::vec2 texCoord;
+	glm::vec3 normals;
 
 	static vk::VertexInputBindingDescription getBindingDescription();
 
-	static std::array<vk::VertexInputAttributeDescription, 3> getAttributeDescriptions();
+	static std::array<vk::VertexInputAttributeDescription, 4> getAttributeDescriptions();
 
 	bool operator==(Vertex const& other) const;
 };
@@ -63,7 +66,7 @@ public:
 
 	void initVulkan();
 
-	void drawFrame(glm::vec3 const& cameraPos, glm::vec3 const& cameraFront, glm::vec3 const& cameraUp);
+	void drawFrame(UniformBufferObject ubo);
 
 	bool frameBufferResized{ false };
 
@@ -72,6 +75,8 @@ public:
 	~renderer() = default;
 
 	vk::ArrayWrapper1D<char, 256Ui64> getDeviceName() const;
+
+	vk::Extent2D getSwapChainExtent() const;
 
 private:
 	void initWindow();
@@ -94,7 +99,7 @@ private:
 
 	void copyBufferToImage(vk::raii::CommandBuffer& commandBuffer, const vk::raii::Buffer& buffer, vk::raii::Image& image, uint32_t width, uint32_t height);
 
-	void transitionImageLayout(vk::raii::CommandBuffer& commandBuffer, const vk::raii::Image& image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout);
+	void transitionImageLayout(vk::raii::CommandBuffer& commandBuffer, const vk::raii::Image& image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout, uint32_t mipLevels);
 
 	vk::raii::CommandBuffer beginSingleTimeCommands();
 
@@ -102,7 +107,7 @@ private:
 
 	void createTextureImage();
 
-	std::pair<vk::raii::Image, vk::raii::DeviceMemory> createImage(uint32_t width, uint32_t height, vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::MemoryPropertyFlags properties);
+	std::pair<vk::raii::Image, vk::raii::DeviceMemory> createImage(uint32_t width, uint32_t height, uint32_t mipLevels, vk::SampleCountFlagBits numSamples, vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::MemoryPropertyFlags properties);
 
 	void createDescriptorSets();
 
@@ -150,7 +155,7 @@ private:
 
 	void createImageViews();
 
-	vk::raii::ImageView createImageView(vk::Image const& image, vk::Format format, vk::ImageAspectFlagBits aspectFlags = vk::ImageAspectFlagBits::eColor);
+	vk::raii::ImageView createImageView(vk::Image const& image, vk::Format format, vk::ImageAspectFlagBits aspectFlags, uint32_t mipLevels);
 
 	void createSwapChain();
 
@@ -166,7 +171,7 @@ private:
 
 	void mainLoop();
 
-	void updateUniformBuffer(uint32_t currentImage, glm::vec3 const& cameraPos, glm::vec3 const& cameraFront, glm::vec3 const& cameraUp);
+	void updateUniformBuffer(uint32_t currentImage, UniformBufferObject const& ubo);
 
 	void createInstance();
 
@@ -184,6 +189,12 @@ private:
 		vk::DebugUtilsMessageTypeFlagsEXT type,
 		const vk::DebugUtilsMessengerCallbackDataEXT* pCallbackData,
 		void* pUserData);
+
+	void generateMipmaps(vk::raii::CommandBuffer& commandBuffer, vk::raii::Image& image, vk::Format imageFormat, int32_t texWidth, int32_t texHeight, uint32_t mipLevels);
+
+	vk::SampleCountFlagBits getMaxUsableSampleCount();
+
+	void createColorResources();
 
 private:
 	std::vector<std::filesystem::path> modelsToload{};
@@ -248,4 +259,12 @@ private:
 	std::vector<uint32_t> indices{};
 
 	vk::ArrayWrapper1D<char, 256Ui64> deviceName;
+
+	uint32_t mipLevels{ 1 };
+
+	vk::SampleCountFlagBits msaaSamples{ vk::SampleCountFlagBits::e1 };
+
+	vk::raii::Image colorImage{ nullptr };
+	vk::raii::DeviceMemory colorImageMemory{ nullptr };
+	vk::raii::ImageView colorImageView{ nullptr };
 };

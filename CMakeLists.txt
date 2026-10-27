@@ -26,7 +26,6 @@ if (NOT EXISTS "${CMAKE_SOURCE_DIR}/res/stb-master/")
 	file (ARCHIVE_EXTRACT INPUT "${CMAKE_SOURCE_DIR}/downloads/stb-master.zip" DESTINATION "${CMAKE_SOURCE_DIR}/res/")
 endif()
 
-
 project ("vulkanGame")
 
 add_subdirectory ("res/glm/")
