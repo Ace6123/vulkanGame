@@ -46,8 +46,8 @@ import vulkan_hpp
 
 constexpr uint32_t WIDTH = 640;
 constexpr uint32_t HEIGHT = 400;
-const std::filesystem::path  MODEL_PATH{ "textures/monkey.obj" };
-const std::filesystem::path  TEXTURE_PATH{ "textures/monkey.png" };
+const std::filesystem::path  MODEL_PATH{ "textures/thing.obj" };
+const std::filesystem::path  TEXTURE_PATH{ "textures/thing_texture.png" };
 
 const std::vector<char const*> validationLayers = {
 	"VK_LAYER_KHRONOS_validation"
@@ -79,6 +79,28 @@ static std::vector<char> readFile(const std::string& filename) {
 	return buffer;
 }
 
+glm::mat4 gameObject::getModelMatrix() const {
+	glm::mat4 model = glm::mat4(1.0f);
+	model = glm::translate(model, pos);
+	model = glm::rotate(model, rot.x, glm::vec3(1.0f, 0.0f, 0.0f));
+	model = glm::rotate(model, rot.y, glm::vec3(0.0f, 1.0f, 0.0f));
+	model = glm::rotate(model, rot.z, glm::vec3(0.0f, 0.0f, 1.0f));
+	model = glm::scale(model, scale);
+	return model;
+}
+
+namespace render {
+	glm::mat4 gameObject::getModelMatrix() const {
+		glm::mat4 model = glm::mat4(1.0f);
+		model = glm::translate(model, pos);
+		model = glm::rotate(model, rot.x, glm::vec3(1.0f, 0.0f, 0.0f));
+		model = glm::rotate(model, rot.y, glm::vec3(0.0f, 1.0f, 0.0f));
+		model = glm::rotate(model, rot.z, glm::vec3(0.0f, 0.0f, 1.0f));
+		model = glm::scale(model, scale);
+		return model;
+	}
+}
+
 vk::VertexInputBindingDescription Vertex::getBindingDescription()
 {
 	return { 0, sizeof(Vertex), vk::VertexInputRate::eVertex };
@@ -106,8 +128,67 @@ namespace std {
 	};
 }
 
+void renderer::addGameObject(gameObject& obj) {
+	render::gameObject obj2{
+		.pos = obj.pos,
+		.rot = obj.rot,
+		.scale = obj.scale
+	};
+
+	if (not vulkanInited) {
+		gameObjects.emplace_back(std::move(obj2));
+		return;
+	}
+
+	obj2.uniformBuffers.clear();
+	obj2.uniformBuffersMapped.clear();
+	obj2.uniformBuffersMemory.clear();
+
+
+	for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+		vk::DeviceSize bufferSize = sizeof(UniformBufferObject);
+		auto [buffer, bufferMem] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eUniformBuffer,
+			vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+		obj2.uniformBuffers.emplace_back(std::move(buffer));
+		obj2.uniformBuffersMemory.emplace_back(std::move(bufferMem));
+		obj2.uniformBuffersMapped.emplace_back(obj2.uniformBuffersMemory[i].mapMemory(0, bufferSize));
+	}
+
+	
+	gameObjects.emplace_back(std::move(obj2));
+	recreateDescriptorSets();
+}
+
+void renderer::changeObject(uint32_t objectIndex, glm::vec3 irot, glm::vec3 ipos, glm::vec3 iscale) {
+	gameObjects.at(objectIndex).rot = irot;
+	gameObjects.at(objectIndex).pos = ipos;
+	gameObjects.at(objectIndex).scale = iscale;
+}
+
+void renderer::transformObject(uint32_t objectIndex, glm::vec3 irot, glm::vec3 ipos, glm::vec3 iscale) {
+	auto& obj = gameObjects.at(objectIndex);
+	obj.rot += irot;
+	obj.pos += ipos;
+	obj.scale = glm::max(obj.scale + iscale, glm::vec3(0.0f));
+}
+
 void renderer::cleanup() {
 	device.waitIdle();
+
+	for (auto& gameObject : gameObjects) {
+		for (size_t i = 0; i < gameObject.uniformBuffersMemory.size(); i++) {
+			if (gameObject.uniformBuffersMapped[i] != nullptr) {
+				gameObject.uniformBuffersMemory[i].unmapMemory();
+			}
+		}
+
+		gameObject.uniformBuffers.clear();
+		gameObject.uniformBuffersMemory.clear();
+		gameObject.uniformBuffersMapped.clear();
+		gameObject.descriptorSets.clear();
+	}
+
+	
 	cleanupSwapChain();
 }
 
@@ -140,6 +221,7 @@ void renderer::initVulkan() {
 	createDescriptorSets();
 	createCommandBuffer();
 	createSyncObjects();
+	vulkanInited = true;
 }
 
 vk::Extent2D renderer::getSwapChainExtent() const {
@@ -244,7 +326,7 @@ void renderer::loadModel() {
 
 	std::string baseDir = MODEL_PATH.parent_path().string();
 	if (!tinyobj::LoadObj(&attrib, &shapes, &materials, &warn, &err, MODEL_PATH.string().c_str(), baseDir.c_str())) {
-		throw std::runtime_error(warn + err);
+		throw std::runtime_error("error loading: " + MODEL_PATH.string() + " warning: " + warn + ", error: " + err);
 	}
 
 	if (!warn.empty()) {
@@ -544,53 +626,131 @@ std::pair<vk::raii::Image, vk::raii::DeviceMemory> renderer::createImage(uint32_
 }
 
 void renderer::createDescriptorSets() {
-	std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptorSetLayout);
-	vk::DescriptorSetAllocateInfo        allocInfo{
-		.descriptorPool = descriptorPool,
-		.descriptorSetCount = static_cast<uint32_t>(layouts.size()),
-		.pSetLayouts = layouts.data() };
+	for (auto& gameObject : gameObjects) {
+		std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, *descriptorSetLayout);
+		vk::DescriptorSetAllocateInfo allocInfo{
+			.descriptorPool = *descriptorPool,
+			.descriptorSetCount = static_cast<uint32_t>(layouts.size()),
+			.pSetLayouts = layouts.data()
+		};
 
-	descriptorSets.clear();
-	descriptorSets = device.allocateDescriptorSets(allocInfo);
+		gameObject.descriptorSets.clear();
+		gameObject.descriptorSets = device.allocateDescriptorSets(allocInfo);
 
-	for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
-	{
-		vk::DescriptorBufferInfo bufferInfo{ .buffer = uniformBuffers[i], .offset = 0, .range = sizeof(UniformBufferObject) };
-		vk::DescriptorImageInfo  imageInfo{ .sampler = textureSampler, .imageView = textureImageView, .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
-
-		std::array<vk::WriteDescriptorSet, 2> descriptorWrites{ {{.dstSet = descriptorSets[i],
-																	.dstBinding = 0,
-																	.dstArrayElement = 0,
-																	.descriptorCount = 1,
-																	.descriptorType = vk::DescriptorType::eUniformBuffer,
-																	.pBufferInfo = &bufferInfo},
-																{.dstSet = descriptorSets[i],
-																	.dstBinding = 1,
-																	.dstArrayElement = 0,
-																	.descriptorCount = 1,
-																	.descriptorType = vk::DescriptorType::eCombinedImageSampler,
-																	.pImageInfo = &imageInfo}} };
-		device.updateDescriptorSets(descriptorWrites, {});
+		for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+			vk::DescriptorBufferInfo bufferInfo{
+				.buffer = *gameObject.uniformBuffers[i],
+				.offset = 0,
+				.range = sizeof(UniformBufferObject)
+			};
+			vk::DescriptorImageInfo imageInfo{
+				.sampler = *textureSampler,
+				.imageView = *textureImageView,
+				.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+			};
+			std::array descriptorWrites{
+				vk::WriteDescriptorSet{
+					.dstSet = *gameObject.descriptorSets[i],
+					.dstBinding = 0,
+					.dstArrayElement = 0,
+					.descriptorCount = 1,
+					.descriptorType = vk::DescriptorType::eUniformBuffer,
+					.pBufferInfo = &bufferInfo
+				},
+				vk::WriteDescriptorSet{
+					.dstSet = *gameObject.descriptorSets[i],
+					.dstBinding = 1,
+					.dstArrayElement = 0,
+					.descriptorCount = 1,
+					.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+					.pImageInfo = &imageInfo
+				}
+			};
+			device.updateDescriptorSets(descriptorWrites, {});
+		}
 	}
 }
 
+void renderer::recreateDescriptorSets() {
+	device.waitIdle();
+
+	for (auto& gameObject : gameObjects) {
+		gameObject.descriptorSets.clear();
+	}
+
+	createDescriptorPool();
+
+	for (auto& gameObject : gameObjects) {
+
+		std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, *descriptorSetLayout);
+		vk::DescriptorSetAllocateInfo allocInfo{
+			.descriptorPool = *descriptorPool,
+			.descriptorSetCount = static_cast<uint32_t>(layouts.size()),
+			.pSetLayouts = layouts.data()
+		};
+
+		gameObject.descriptorSets = device.allocateDescriptorSets(allocInfo);
+
+		for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+			vk::DescriptorBufferInfo bufferInfo{
+				.buffer = *gameObject.uniformBuffers[i],
+				.offset = 0,
+				.range = sizeof(UniformBufferObject)
+			};
+			vk::DescriptorImageInfo imageInfo{
+				.sampler = *textureSampler,
+				.imageView = *textureImageView,
+				.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+			};
+			std::array descriptorWrites{
+				vk::WriteDescriptorSet{
+					.dstSet = *gameObject.descriptorSets[i],
+					.dstBinding = 0,
+					.dstArrayElement = 0,
+					.descriptorCount = 1,
+					.descriptorType = vk::DescriptorType::eUniformBuffer,
+					.pBufferInfo = &bufferInfo
+				},
+				vk::WriteDescriptorSet{
+					.dstSet = *gameObject.descriptorSets[i],
+					.dstBinding = 1,
+					.dstArrayElement = 0,
+					.descriptorCount = 1,
+					.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+					.pImageInfo = &imageInfo
+				}
+			};
+			device.updateDescriptorSets(descriptorWrites, {});
+		}
+	}
+
+	
+}
+
 void renderer::createDescriptorPool() {
-	std::array<vk::DescriptorPoolSize, 2> poolSize{ {{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = MAX_FRAMES_IN_FLIGHT},
-													{.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_FRAMES_IN_FLIGHT}} };
+	std::array<vk::DescriptorPoolSize, 2> poolSize{ {{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = static_cast<uint32_t>(gameObjects.size()) * MAX_FRAMES_IN_FLIGHT},
+													{.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = static_cast<uint32_t>(gameObjects.size()) * MAX_FRAMES_IN_FLIGHT}} };
 	vk::DescriptorPoolCreateInfo          poolInfo{ .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-													.maxSets = MAX_FRAMES_IN_FLIGHT,
+													.maxSets = static_cast<uint32_t>(gameObjects.size()) * MAX_FRAMES_IN_FLIGHT,
 													.poolSizeCount = static_cast<uint32_t>(poolSize.size()),
 													.pPoolSizes = poolSize.data() };
 	descriptorPool = vk::raii::DescriptorPool(device, poolInfo);
 }
 
 void renderer::createUniformBuffers() {
-	for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-		vk::DeviceSize bufferSize = sizeof(UniformBufferObject);
-		auto [buffer, bufferMem] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eUniformBuffer, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-		uniformBuffers.emplace_back(std::move(buffer));
-		uniformBuffersMemory.emplace_back(std::move(bufferMem));
-		uniformBuffersMapped.emplace_back(uniformBuffersMemory.back().mapMemory(0, bufferSize));
+	for (auto& gameObject : gameObjects) {
+		gameObject.uniformBuffers.clear();
+		gameObject.uniformBuffersMemory.clear();
+		gameObject.uniformBuffersMapped.clear();
+
+		for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+			vk::DeviceSize bufferSize = sizeof(UniformBufferObject);
+			auto [buffer, bufferMem] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eUniformBuffer,
+				vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+			gameObject.uniformBuffers.emplace_back(std::move(buffer));
+			gameObject.uniformBuffersMemory.emplace_back(std::move(bufferMem));
+			gameObject.uniformBuffersMapped.emplace_back(gameObject.uniformBuffersMemory[i].mapMemory(0, bufferSize));
+		}
 	}
 }
 
@@ -698,7 +858,6 @@ void renderer::createSyncObjects() {
 		presentCompleteSemaphores.emplace_back(device, vk::SemaphoreCreateInfo());
 		inFlightFences.emplace_back(device, vk::FenceCreateInfo{ .flags = vk::FenceCreateFlagBits::eSignaled });
 	}
-
 }
 
 void renderer::transition_image_layout(
@@ -805,8 +964,12 @@ void renderer::recordCommandBuffer(uint32_t imageIndex) {
 	commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), swapChainExtent));
 	commandBuffer.bindVertexBuffers(0, *vertexBuffer, { 0 });
 	commandBuffer.bindIndexBuffer(*indexBuffer, 0, vk::IndexTypeValue<decltype(indices)::value_type>::value);
-	commandBuffers[frameIndex].bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, *descriptorSets[frameIndex], nullptr);
-	commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
+
+	for (auto const& gameObject : gameObjects) {
+		commandBuffers[frameIndex].bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, *gameObject.descriptorSets[frameIndex], nullptr);
+		commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
+	}
+	
 	commandBuffer.endRendering();
 
 	transition_image_layout(
@@ -997,7 +1160,6 @@ void renderer::createSwapChain() {
 
 	std::vector<vk::PresentModeKHR> availablePresentModes = physicalDevice.getSurfacePresentModesKHR(*surface);
 	vk::PresentModeKHR presentMode = chooseSwapPresentMode(availablePresentModes);
-
 	vk::SwapchainCreateInfoKHR swapChainCreateInfo{
 		.surface = *surface,
 		.minImageCount = minImageCount,
@@ -1132,8 +1294,22 @@ void renderer::mainLoop() {
 
 	
 
-void renderer::updateUniformBuffer(uint32_t currentImage, UniformBufferObject const& ubo) {
-	memcpy(uniformBuffersMapped[currentImage], &ubo, sizeof(ubo));
+void renderer::updateUniformBuffer(uint32_t currentImage, UniformBufferObject& ubo) {
+	
+	for (auto& gameObject : gameObjects) {
+		glm::mat4 model = gameObject.getModelMatrix();
+
+		UniformBufferObject objUbo{
+			.model = model,
+			.view = ubo.view,
+			.proj = ubo.proj,
+			.normalMatrix = glm::transpose(glm::inverse(model)),
+			.lightDir = ubo.lightDir
+		};
+
+		memcpy(gameObject.uniformBuffersMapped.at(frameIndex), &objUbo, sizeof(objUbo));
+	}
+	
 }
 
 
@@ -1217,9 +1393,34 @@ vk::SurfaceFormatKHR renderer::chooseSwapSurfaceFormat(std::vector<vk::SurfaceFo
 
 vk::PresentModeKHR renderer::chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const& availablePresentModes) {
 	assert(std::ranges::any_of(availablePresentModes, [](auto presentMode) { return presentMode == vk::PresentModeKHR::eFifo; }));
-	return std::ranges::any_of(availablePresentModes, [](const vk::PresentModeKHR value) { return vk::PresentModeKHR::eMailbox == value; }) ?
-		vk::PresentModeKHR::eMailbox :
-		vk::PresentModeKHR::eFifo;
+
+	auto has = [&](vk::PresentModeKHR mode) {
+		return std::ranges::any_of(availablePresentModes, [mode](auto v) { return v == mode; });
+	};
+	
+	std::cout << "choosing present mode: ";
+
+	if (vsync) {
+		std::cout << "vsync" << std::endl;
+		return vk::PresentModeKHR::eFifo;
+	}
+	if (has(vk::PresentModeKHR::eImmediate)) {
+		std::cout << "Immediate" << std::endl;
+		return vk::PresentModeKHR::eImmediate;
+	}
+	if (has(vk::PresentModeKHR::eMailbox)) {
+		std::cout << "Mailbox" << std::endl;
+		return vk::PresentModeKHR::eMailbox;
+	}
+	std::cout << "default(fifo)" << std::endl;
+	return vk::PresentModeKHR::eFifo;
+}
+
+void renderer::setVsync(bool Invsync) {
+	vsync = Invsync;
+	if (vulkanInited) {
+		recreateSwapChain();
+	}
 }
 
 vk::Extent2D renderer::chooseSwapExtent(vk::SurfaceCapabilitiesKHR const& capabilities) {

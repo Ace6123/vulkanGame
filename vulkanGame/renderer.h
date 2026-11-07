@@ -16,6 +16,8 @@
 #include <unordered_map>
 #include <map>
 
+constexpr int MAX_OBJECTS = 3;
+
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -58,6 +60,30 @@ struct Vertex {
 	bool operator==(Vertex const& other) const;
 };
 
+namespace render {
+	struct gameObject {
+		glm::vec3 pos;
+		glm::vec3 rot;
+		glm::vec3 scale;
+
+		std::vector<vk::raii::Buffer> uniformBuffers;
+		std::vector<vk::raii::DeviceMemory> uniformBuffersMemory;
+		std::vector<void*> uniformBuffersMapped;
+
+		std::vector<vk::raii::DescriptorSet> descriptorSets;
+
+		glm::mat4 getModelMatrix() const;
+	};
+}
+
+struct gameObject {
+	glm::vec3 pos;
+	glm::vec3 rot;
+	glm::vec3 scale;
+
+	glm::mat4 getModelMatrix() const;
+};
+
 class renderer {
 public:
 	void cleanup();
@@ -77,6 +103,14 @@ public:
 	vk::ArrayWrapper1D<char, 256Ui64> getDeviceName() const;
 
 	vk::Extent2D getSwapChainExtent() const;
+
+	void setVsync(bool Invsync);
+
+	void addGameObject(gameObject& obj);
+
+	void changeObject(uint32_t objectIndex, glm::vec3 irot, glm::vec3 ipos, glm::vec3 iscale);
+
+	void transformObject(uint32_t objectIndex, glm::vec3 rot, glm::vec3 pos, glm::vec3 scale);
 
 private:
 	void initWindow();
@@ -110,6 +144,8 @@ private:
 	std::pair<vk::raii::Image, vk::raii::DeviceMemory> createImage(uint32_t width, uint32_t height, uint32_t mipLevels, vk::SampleCountFlagBits numSamples, vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::MemoryPropertyFlags properties);
 
 	void createDescriptorSets();
+
+	void recreateDescriptorSets();
 
 	void createDescriptorPool();
 
@@ -171,7 +207,7 @@ private:
 
 	void mainLoop();
 
-	void updateUniformBuffer(uint32_t currentImage, UniformBufferObject const& ubo);
+	void updateUniformBuffer(uint32_t currentImage, UniformBufferObject& ubo);
 
 	void createInstance();
 
@@ -267,4 +303,9 @@ private:
 	vk::raii::Image colorImage{ nullptr };
 	vk::raii::DeviceMemory colorImageMemory{ nullptr };
 	vk::raii::ImageView colorImageView{ nullptr };
+
+	std::vector<render::gameObject> gameObjects;
+
+	bool vsync{ true };
+	bool vulkanInited{ false };
 };

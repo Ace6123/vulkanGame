@@ -29,7 +29,6 @@ VSOutput vertMain(VSInput input) {
     output.pos = mul(ubo.proj, mul(ubo.view, worldPos));
     output.fragColor = input.inColor;
     output.fragTexCoord = input.inTexCoord;
-    // output.normal = normalize(mul((float3x3)ubo.model, input.inNormals));
     output.normal = normalize(mul((float3x3)ubo.normalMatrix, input.inNormals));
     return output;
 }

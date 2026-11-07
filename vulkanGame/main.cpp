@@ -10,8 +10,8 @@
 #include <GLFW/glfw3.h>
 
 #include <vector>
-
 #include <fstream>
+#include <chrono>
 
 constexpr uint32_t WIDTH = 640;
 constexpr uint32_t HEIGHT = 480;
@@ -35,6 +35,7 @@ public:
 		glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
 		glfwWindowHint(GLFW_REFRESH_RATE, mode->refreshRate);
 
+
 		window = glfwCreateWindow(WIDTH, HEIGHT, "My vulkan game", nullptr, nullptr);
 		glfwSetWindowUserPointer(window, Renderer);
 		glfwSetFramebufferSizeCallback(window, framebufferResizeCallback);
@@ -45,13 +46,43 @@ public:
 		else {
 			throw std::runtime_error("your computer does not support raw mouse data");
 		}
+ 
+		lastTime = std::chrono::steady_clock::now();
 
+		gameObject gameObject1{};
+		gameObject1.pos = { 0.0f, 0.0f, 0.0f };
+		gameObject1.rot = { 0.0f, 0.0f, 0.0f };
+		gameObject1.scale = { 1.0f, 1.0f, 1.0f };
+
+		gameObject gameObject2{};
+		gameObject2.pos = { -2.0f, 0.0f, -1.0f };
+		gameObject2.rot = { 0.0f, glm::radians(45.0f), 0.0f };
+		gameObject2.scale = { 0.75f, 0.75f, 0.75f };
+
+		gameObject gameObject3{};
+		gameObject3.pos = { 2.0f, 0.0f, -1.0f };
+		gameObject3.rot = { 0.0f, glm::radians(-45.0f), 0.0f };
+		gameObject3.scale = { 0.75f, 0.75f, 0.75f };
+
+		Renderer->addGameObject(gameObject1);
+		Renderer->addGameObject(gameObject2);
+		Renderer->addGameObject(gameObject3);
+
+		Renderer->setVsync(true);
 
 		Renderer->setWindow(window);
 
 		Renderer->initVulkan();
 
 		std::cout << Renderer->getDeviceName() << std::endl;
+
+		gameObject gameObject4{
+			.pos = { -4.0f, 0.0f, 2.0f },
+			.rot = { glm::radians(90.0f), 0.0f, 0.0f },
+			.scale = { 2.0f, 2.0f, 2.0f }
+		};
+
+		Renderer->addGameObject(gameObject4);
 
 		mainLoop();
 
@@ -77,7 +108,7 @@ private:
 	glm::vec3 cameraPos{ 2.0f, 2.0f, 2.0f };
 	glm::vec3 cameraFront{ glm::normalize(glm::vec3(0.0f, 0.0f, 0.0f) - cameraPos) };
 	glm::vec3 cameraUp{ 0.0f, 1.0f, 0.0f };
-	float cameraSpeed = 0.001f;
+	float cameraSpeed = 0.05f;
 	float yaw = glm::radians(-135.0f);
 	float pitch = glm::radians(-25.264f);
 	float mouseSensitivity = 0.0025f;
@@ -96,10 +127,22 @@ private:
 	int lastW{ 0 };
 	int lastH{ 0 };
 
+	int counter{ 0 };
+	bool stop{ false };
+
+	std::vector<gameObject> gameObjects;
+
+	std::chrono::steady_clock::time_point lastTime{};
+
 	UniformBufferObject ubo{};
 
 	void mainLoop() {
 		while (!glfwWindowShouldClose(window)) {
+			auto currentTime{std::chrono::steady_clock::now()};
+			float delta = std::chrono::duration<float, std::milli>(currentTime - lastTime).count();
+			lastTime = currentTime;
+			float fps = 1 / delta * 1000;
+			delta = 100.0f / fps;
 			glfwPollEvents();
 
 			if (glfwGetKey(window, GLFW_KEY_F11) == GLFW_PRESS and not fullScreenKeyHeld) {
@@ -176,26 +219,26 @@ private:
 			glm::vec3 forwards = cameraFront;
 			forwards.y = 0.0f;
 			forwards = glm::normalize(forwards);
+			float velocity = cameraSpeed * delta;
 
 			if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS and not screenEscaped) {
-				cameraPos += forwards * cameraSpeed;
+				cameraPos += forwards * velocity;
 			}
 			if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS and not screenEscaped) {
-				cameraPos -= forwards * cameraSpeed;
+				cameraPos -= forwards * velocity;
 			}
 			if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS and not screenEscaped) {
-				cameraPos -= right * cameraSpeed;
+				cameraPos -= right * velocity;
 			}
 			if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS and not screenEscaped) {
-				cameraPos += right * cameraSpeed;
+				cameraPos += right * velocity;
 			}
 			if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS and not screenEscaped) {
-				cameraPos += cameraUp * cameraSpeed;
+				cameraPos += cameraUp * velocity;
 			}
 			if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS and not screenEscaped) {
-				cameraPos -= cameraUp * cameraSpeed;
+				cameraPos -= cameraUp * velocity;
 			}
-
 
 			oldCursorPosX = newCursorPosX;
 			oldCursorPosY = newCursorPosY;
@@ -203,12 +246,13 @@ private:
 			ubo.model = glm::mat4(1.0f);
 			ubo.view = glm::lookAt(cameraPos, cameraPos + cameraFront, cameraUp);
 			ubo.proj = glm::perspective(glm::radians(45.0f), static_cast<float>(Renderer->getSwapChainExtent().width) / static_cast<float>(Renderer->getSwapChainExtent().height), 0.1f, 10000000000000000.0f);
-			ubo.proj[1][1] *= -1;
+			
 			ubo.normalMatrix = glm::transpose(glm::inverse(ubo.model));
-
+			ubo.proj[1][1] *= -1;
 			glm::vec3 dir = glm::normalize(glm::vec3(-cameraFront.x, -cameraFront.y, -cameraFront.z));
 			ubo.lightDir = glm::vec4(dir, 0.0f);
 			Renderer->drawFrame(ubo);
+			Renderer->transformObject(0, glm::vec3(0.05f) * delta, glm::vec3(0.01f, 0.0f, 0.0f) * delta, glm::vec3(-0.001f) * delta);
 		}
 	}
 
@@ -227,17 +271,28 @@ private:
 };
 
 int main() {
+
+	std::stringstream buffer;
+	std::streambuf* oldCoutBuffer = std::cerr.rdbuf(buffer.rdbuf());
+
 	game app;
 	try {
 		app.run();
 	}
 	catch (const std::exception& e) {
 		std::cerr << e.what() << std::endl;
-		std::ofstream errorFile{};
+		std::ofstream errorFile("error.txt");
 		errorFile << e.what();
 		errorFile.close();
-		std::cin.get();
-		return EXIT_FAILURE;
 	}
+
+	std::cout.rdbuf(oldCoutBuffer);
+	std::string capturedText = buffer.str();
+	if (capturedText.length() != 0) {
+		std::ofstream errorFile("error.txt");
+		errorFile << capturedText;
+		errorFile.close();
+	}
+
 	return EXIT_SUCCESS;
 }
