@@ -41,13 +41,14 @@ namespace stbi {
 import vulkan_hpp
 #endif
 
+#define GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
 constexpr uint32_t WIDTH = 640;
 constexpr uint32_t HEIGHT = 400;
-const std::filesystem::path  MODEL_PATH{ "textures/thing.obj" };
-const std::filesystem::path  TEXTURE_PATH{ "textures/thing_texture.png" };
+//const std::filesystem::path  MODEL_PATH{ "textures/thing.obj" };
+//const std::filesystem::path  TEXTURE_PATH{ "textures/thing_texture.png" };
 
 const std::vector<char const*> validationLayers = {
 	"VK_LAYER_KHRONOS_validation"
@@ -128,14 +129,17 @@ namespace std {
 	};
 }
 
-void renderer::addGameObject(gameObject& obj) {
+void renderer::addGameObject(gameObject& obj, std::string name) {
 	render::gameObject obj2{
 		.pos = obj.pos,
 		.rot = obj.rot,
-		.scale = obj.scale
+		.scale = obj.scale,
+		.objectPath = obj.objectPath,
+		.texturePath = obj.texturePath
 	};
 
 	if (not vulkanInited) {
+		gameObjectKeys[name] = gameObjects.size();
 		gameObjects.emplace_back(std::move(obj2));
 		return;
 	}
@@ -153,23 +157,36 @@ void renderer::addGameObject(gameObject& obj) {
 		obj2.uniformBuffersMemory.emplace_back(std::move(bufferMem));
 		obj2.uniformBuffersMapped.emplace_back(obj2.uniformBuffersMemory[i].mapMemory(0, bufferSize));
 	}
+	device.waitIdle();
 
-	
+	createObjectTextureImage(obj2);
+	createObjectTextureImageView(obj2);
+	loadObjectModel(obj2);
+	createObjectVertexBuffer(obj2);
+	createObjectIndexBuffer(obj2);
+
+	gameObjectKeys[name] = gameObjects.size();
 	gameObjects.emplace_back(std::move(obj2));
+	
 	recreateDescriptorSets();
 }
 
-void renderer::changeObject(uint32_t objectIndex, glm::vec3 irot, glm::vec3 ipos, glm::vec3 iscale) {
-	gameObjects.at(objectIndex).rot = irot;
-	gameObjects.at(objectIndex).pos = ipos;
-	gameObjects.at(objectIndex).scale = iscale;
+void renderer::setObject(std::string name, glm::vec3 irot, glm::vec3 ipos, glm::vec3 iscale) {
+	gameObjects.at(gameObjectKeys.at(name)).rot = irot;
+	gameObjects.at(gameObjectKeys.at(name)).pos = ipos;
+	gameObjects.at(gameObjectKeys.at(name)).scale = iscale;
 }
 
-void renderer::transformObject(uint32_t objectIndex, glm::vec3 irot, glm::vec3 ipos, glm::vec3 iscale) {
-	auto& obj = gameObjects.at(objectIndex);
+void renderer::transformObject(std::string name, glm::vec3 irot, glm::vec3 ipos, glm::vec3 iscale) {
+	auto& obj = gameObjects.at(gameObjectKeys.at(name));
 	obj.rot += irot;
 	obj.pos += ipos;
 	obj.scale = glm::max(obj.scale + iscale, glm::vec3(0.0f));
+}
+
+void renderer::setLogger(std::function<void(std::string info, int severity)> inlogger) {
+	loggingEnabled = true;
+	logger = inlogger;
 }
 
 void renderer::cleanup() {
@@ -306,27 +323,24 @@ void renderer::initWindow() {
 void renderer::framebufferResizeCallback(GLFWwindow* window, int width, int height) {
 	auto app = reinterpret_cast<renderer*>(glfwGetWindowUserPointer(window));
 	app->frameBufferResized = true;
-} 
-
-void renderer::load(std::filesystem::path models, std::filesystem::path textures) {
-	for (auto const& file : std::filesystem::directory_iterator(models)) {
-		modelsToload.emplace_back(file.path());
-	}
-	for (auto const& file : std::filesystem::directory_iterator(textures)) {
-		texturesToLoad.emplace_back(file.path());
-	}
 }
 
 void renderer::loadModel() {
+	for (auto& gameObject : gameObjects) {
+		loadObjectModel(gameObject);
+	}
+}
+
+void renderer::loadObjectModel(render::gameObject& obj) {
 	tinyobj::attrib_t attrib{};
 	std::vector<tinyobj::shape_t> shapes{};
 	std::vector<tinyobj::material_t> materials{};
 	std::string warn{}, err{};
 
 
-	std::string baseDir = MODEL_PATH.parent_path().string();
-	if (!tinyobj::LoadObj(&attrib, &shapes, &materials, &warn, &err, MODEL_PATH.string().c_str(), baseDir.c_str())) {
-		throw std::runtime_error("error loading: " + MODEL_PATH.string() + " warning: " + warn + ", error: " + err);
+	std::string baseDir = obj.objectPath.parent_path().string();
+	if (!tinyobj::LoadObj(&attrib, &shapes, &materials, &warn, &err, obj.objectPath.string().c_str(), baseDir.c_str())) {
+		throw std::runtime_error("error loading: " + obj.objectPath.string() + " warning: " + warn + ", error: " + err);
 	}
 
 	if (!warn.empty()) {
@@ -358,11 +372,11 @@ void renderer::loadModel() {
 
 			vertex.color = { 1.0f, 1.0f, 1.0f };
 
-			auto [it, inserted] = uniqueVertices.insert({ vertex, static_cast<uint32_t>(vertices.size()) });
+			auto [it, inserted] = uniqueVertices.insert({ vertex, static_cast<uint32_t>(obj.vertices.size()) });
 			if (inserted) {
-				vertices.push_back(vertex);
+				obj.vertices.push_back(vertex);
 			}
-			indices.push_back(it->second);
+			obj.indices.push_back(it->second);
 		}
 	}
 }
@@ -392,8 +406,15 @@ void renderer::createDepthResources() {
 	depthImageView = createImageView(depthImage, depthFormat, vk::ImageAspectFlagBits::eDepth, 1);
 }
 
+void renderer::createObjectTextureImageView(render::gameObject& obj) {
+	obj.textureImageView = createImageView(*obj.textureImage, vk::Format::eR8G8B8A8Srgb, vk::ImageAspectFlagBits::eColor, mipLevels);
+}
+
 void renderer::createTextureImageView() {
-	textureImageView = createImageView(*textureImage, vk::Format::eR8G8B8A8Srgb, vk::ImageAspectFlagBits::eColor, mipLevels);
+	//textureImageView = createImageView(*textureImage, vk::Format::eR8G8B8A8Srgb, vk::ImageAspectFlagBits::eColor, mipLevels);
+	for (auto& gameObject : gameObjects) {
+		createObjectTextureImageView(gameObject);
+	}
 }
 
 void renderer::copyBufferToImage(vk::raii::CommandBuffer& commandBuffer, const vk::raii::Buffer& buffer, vk::raii::Image& image, uint32_t width, uint32_t height) {
@@ -468,14 +489,23 @@ void renderer::endSingleTimeCommands(vk::raii::CommandBuffer&& commandBuffer) {
 }
 
 void renderer::createTextureImage() {
+	for (auto& gameObject : gameObjects) {
+		createObjectTextureImage(gameObject);
+	}
+}
+
+void renderer::createObjectTextureImage(render::gameObject& obj) {
 	int texWidth{}, texHeight{}, texChannels{};
-	std::cout << "looking for textures at: " << std::filesystem::absolute(std::filesystem::path("textures/")) << std::endl;
-	stbi::stbi_uc* pixels = stbi::stbi_load(TEXTURE_PATH.string().c_str(), &texWidth, &texHeight, &texChannels, stbi::STBI_rgb_alpha);
+	INFO_MSG("%s", obj.texturePath.string().c_str());
+	INFO_MSG("looking for textures at: %s", std::filesystem::absolute(std::filesystem::path("textures/")).string().c_str());
+	INFO_MSG("loading texture: %s", std::filesystem::absolute(obj.texturePath).string().c_str());
+	INFO_MSG("exists?: %s", std::filesystem::exists(std::filesystem::absolute(obj.texturePath)) ? "yes" : "no");
+	stbi::stbi_uc* pixels = stbi::stbi_load(obj.texturePath.string().c_str(), &texWidth, &texHeight, &texChannels, stbi::STBI_rgb_alpha);
 	vk::DeviceSize imageSize = static_cast<vk::DeviceSize>(texWidth) * texHeight * 4;
 	mipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(texWidth, texHeight)))) + 1;
 
 	if (!pixels) {
-		throw std::runtime_error("failed to load burger1.png!");
+		throw std::runtime_error("failed to image");
 	}
 
 	auto [stagingBuffer, stagingBufferMemory] = createBuffer(imageSize, vk::BufferUsageFlagBits::eTransferSrc, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
@@ -485,7 +515,7 @@ void renderer::createTextureImage() {
 
 	stbi::stbi_image_free(pixels);
 
-	std::tie(textureImage, textureImageMemory) = createImage(texWidth,
+	std::tie(obj.textureImage, obj.textureImageMemory) = createImage(texWidth,
 		texHeight,
 		mipLevels,
 		vk::SampleCountFlagBits::e1,
@@ -495,10 +525,10 @@ void renderer::createTextureImage() {
 		vk::MemoryPropertyFlagBits::eDeviceLocal);
 
 	vk::raii::CommandBuffer commandBuffer = beginSingleTimeCommands();
-	transitionImageLayout(commandBuffer, textureImage, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal, mipLevels);
-	copyBufferToImage(commandBuffer, stagingBuffer, textureImage, static_cast<uint32_t>(texWidth), static_cast<uint32_t>(texHeight));
-		
-	generateMipmaps(commandBuffer, textureImage, vk::Format::eR8G8B8A8Srgb, texWidth, texHeight, mipLevels);
+	transitionImageLayout(commandBuffer, obj.textureImage, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal, mipLevels);
+	copyBufferToImage(commandBuffer, stagingBuffer, obj.textureImage, static_cast<uint32_t>(texWidth), static_cast<uint32_t>(texHeight));
+
+	generateMipmaps(commandBuffer, obj.textureImage, vk::Format::eR8G8B8A8Srgb, texWidth, texHeight, mipLevels);
 	endSingleTimeCommands(std::move(commandBuffer));
 }
 
@@ -534,6 +564,63 @@ void renderer::createColorResources() {
 		vk::ImageUsageFlagBits::eTransientAttachment | vk::ImageUsageFlagBits::eColorAttachment,
 		vk::MemoryPropertyFlagBits::eDeviceLocal);
 	colorImageView = createImageView(colorImage, colorFormat, vk::ImageAspectFlagBits::eColor, 1);
+}
+
+void renderer::INFO_MSG(const char* format, ...) {
+	if (loggingEnabled) {
+		va_list args{};
+		va_start(args, format);
+		va_list args_copy{};
+		va_copy(args_copy, args);
+		int size = vsnprintf(nullptr, 0, format, args_copy);
+		va_end(args_copy);
+		if (size < 0) {
+			va_end(args);
+			return;
+		}
+		std::vector<char> buffer(size + 1);
+		vsnprintf(buffer.data(), buffer.size(), format, args);
+		va_end(args);
+		logger(std::string(buffer.data()), RENDERER_SERVERITY_INFO);
+	}
+}
+
+void renderer::ERROR_MSG(const char* format, ...) {
+	if (loggingEnabled) {
+		va_list args{};
+		va_start(args, format);
+		va_list args_copy{};
+		va_copy(args_copy, args);
+		int size = vsnprintf(nullptr, 0, format, args_copy);
+		va_end(args_copy);
+		if (size < 0) {
+			va_end(args);
+			return;
+		}
+		std::vector<char> buffer(size + 1);
+		vsnprintf(buffer.data(), buffer.size(), format, args);
+		va_end(args);
+		logger(std::string(buffer.data()), RENDERER_SERVERITY_ERROR);
+	}
+}
+
+void renderer::WARN_MSG(const char* format, ...) {
+	if (loggingEnabled) {
+		va_list args{};
+		va_start(args, format);
+		va_list args_copy{};
+		va_copy(args_copy, args);
+		int size = vsnprintf(nullptr, 0, format, args_copy);
+		va_end(args_copy);
+		if (size < 0) {
+			va_end(args);
+			return;
+		}
+		std::vector<char> buffer(size + 1);
+		vsnprintf(buffer.data(), buffer.size(), format, args);
+		va_end(args);
+		logger(buffer.data(), RENDERER_SERVERITY_WARN);
+	}
 }
 
 void renderer::generateMipmaps(vk::raii::CommandBuffer& commandBuffer, vk::raii::Image& image, vk::Format imageFormat, int32_t texWidth, int32_t texHeight, uint32_t mipLevels) {
@@ -645,7 +732,7 @@ void renderer::createDescriptorSets() {
 			};
 			vk::DescriptorImageInfo imageInfo{
 				.sampler = *textureSampler,
-				.imageView = *textureImageView,
+				.imageView = *gameObject.textureImageView,
 				.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
 			};
 			std::array descriptorWrites{
@@ -699,7 +786,7 @@ void renderer::recreateDescriptorSets() {
 			};
 			vk::DescriptorImageInfo imageInfo{
 				.sampler = *textureSampler,
-				.imageView = *textureImageView,
+				.imageView = *gameObject.textureImageView,
 				.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
 			};
 			std::array descriptorWrites{
@@ -763,18 +850,35 @@ void renderer::createDescriptorSetLayout() {
 	descriptorSetLayout = vk::raii::DescriptorSetLayout(device, layoutInfo);
 }
 
-void renderer::createIndexBuffer() {
-	vk::DeviceSize bufferSize = sizeof(indices[0]) * indices.size();
+void renderer::createObjectIndexBuffer(render::gameObject& obj) {
+	vk::DeviceSize bufferSize = sizeof(obj.indices[0]) * obj.indices.size();
 
 	auto [stagingBuffer, stagingBufferMemory] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eTransferSrc, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
 
 	void* data = stagingBufferMemory.mapMemory(0, bufferSize);
-	memcpy(data, indices.data(), static_cast<size_t>(bufferSize));
+	memcpy(data, obj.indices.data(), static_cast<size_t>(bufferSize));
 	stagingBufferMemory.unmapMemory();
 
-	std::tie(indexBuffer, indexBufferMemory) = createBuffer(bufferSize, vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst, vk::MemoryPropertyFlagBits::eDeviceLocal);
+	std::tie(obj.indexBuffer, obj.indexBufferMemory) = createBuffer(bufferSize, vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst, vk::MemoryPropertyFlagBits::eDeviceLocal);
 
-	copyBuffer(stagingBuffer, indexBuffer, bufferSize);
+	copyBuffer(stagingBuffer, obj.indexBuffer, bufferSize);
+}
+
+void renderer::createIndexBuffer() {
+	//vk::DeviceSize bufferSize = sizeof(indices[0]) * indices.size();
+
+	//auto [stagingBuffer, stagingBufferMemory] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eTransferSrc, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+
+	//void* data = stagingBufferMemory.mapMemory(0, bufferSize);
+	//memcpy(data, indices.data(), static_cast<size_t>(bufferSize));
+	//stagingBufferMemory.unmapMemory();
+
+	//std::tie(indexBuffer, indexBufferMemory) = createBuffer(bufferSize, vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst, vk::MemoryPropertyFlagBits::eDeviceLocal);
+
+	//copyBuffer(stagingBuffer, indexBuffer, bufferSize);
+	for (auto& gameObject : gameObjects) {
+		createObjectIndexBuffer(gameObject);
+	}
 }
 
 std::pair<vk::raii::Buffer, vk::raii::DeviceMemory> renderer::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, vk::MemoryPropertyFlags properties) {
@@ -808,16 +912,31 @@ uint32_t renderer::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags p
 	throw std::runtime_error("failed to find subtible memory type");
 }
 
-void renderer::createVertexBuffer() {
-	vk::DeviceSize bufferSize = sizeof(vertices[0]) * vertices.size();
+void renderer::createObjectVertexBuffer(render::gameObject& obj) {
+	vk::DeviceSize bufferSize = sizeof(obj.vertices[0]) * obj.vertices.size();
 
 	auto [stagingBuffer, stagingBufferMemory] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eTransferSrc, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
 
 	void* dataStaging = stagingBufferMemory.mapMemory(0, bufferSize);
-	memcpy(dataStaging, vertices.data(), bufferSize);
+	memcpy(dataStaging, obj.vertices.data(), bufferSize);
 	stagingBufferMemory.unmapMemory();
-	std::tie(vertexBuffer, vertexBufferMemory) = createBuffer(bufferSize, vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst, vk::MemoryPropertyFlagBits::eDeviceLocal);
-	copyBuffer(stagingBuffer, vertexBuffer, bufferSize);
+	std::tie(obj.vertexBuffer, obj.vertexBufferMemory) = createBuffer(bufferSize, vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst, vk::MemoryPropertyFlagBits::eDeviceLocal);
+	copyBuffer(stagingBuffer, obj.vertexBuffer, bufferSize);
+}
+
+void renderer::createVertexBuffer() {
+	//vk::DeviceSize bufferSize = sizeof(vertices[0]) * vertices.size();
+
+	//auto [stagingBuffer, stagingBufferMemory] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eTransferSrc, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+
+	//void* dataStaging = stagingBufferMemory.mapMemory(0, bufferSize);
+	//memcpy(dataStaging, vertices.data(), bufferSize);
+	//stagingBufferMemory.unmapMemory();
+	//std::tie(vertexBuffer, vertexBufferMemory) = createBuffer(bufferSize, vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst, vk::MemoryPropertyFlagBits::eDeviceLocal);
+	//copyBuffer(stagingBuffer, vertexBuffer, bufferSize);
+	for (auto& gameObject : gameObjects) {
+		createObjectVertexBuffer(gameObject);
+	}
 }
 
 void renderer::copyBuffer(vk::raii::Buffer& srcBuffer, vk::raii::Buffer& dstBuffer, vk::DeviceSize size) {
@@ -962,12 +1081,15 @@ void renderer::recordCommandBuffer(uint32_t imageIndex) {
 	commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
 	commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, static_cast<float>(swapChainExtent.width), static_cast<float>(swapChainExtent.height), 0.0f, 1.0f));
 	commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), swapChainExtent));
-	commandBuffer.bindVertexBuffers(0, *vertexBuffer, { 0 });
-	commandBuffer.bindIndexBuffer(*indexBuffer, 0, vk::IndexTypeValue<decltype(indices)::value_type>::value);
+
 
 	for (auto const& gameObject : gameObjects) {
-		commandBuffers[frameIndex].bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, *gameObject.descriptorSets[frameIndex], nullptr);
-		commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
+		if (frameIndex >= gameObject.descriptorSets.size())
+			continue;
+		commandBuffer.bindVertexBuffers(0, *gameObject.vertexBuffer, { 0 });
+		commandBuffer.bindIndexBuffer(*gameObject.indexBuffer, 0, vk::IndexTypeValue<decltype(gameObject.indices)::value_type>::value);
+		commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, *gameObject.descriptorSets.at(frameIndex), nullptr);
+		commandBuffer.drawIndexed(static_cast<uint32_t>(gameObject.indices.size()), 1, 0, 0, 0);
 	}
 	
 	commandBuffer.endRendering();
@@ -1292,8 +1414,6 @@ void renderer::mainLoop() {
 	device.waitIdle();
 }
 
-	
-
 void renderer::updateUniformBuffer(uint32_t currentImage, UniformBufferObject& ubo) {
 	
 	for (auto& gameObject : gameObjects) {
@@ -1379,9 +1499,10 @@ VKAPI_ATTR vk::Bool32 VKAPI_CALL renderer::debugCallback(vk::DebugUtilsMessageSe
 	vk::DebugUtilsMessageTypeFlagsEXT type,
 	const vk::DebugUtilsMessengerCallbackDataEXT* pCallbackData,
 	void* pUserData) {
-	if (serverity >= vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning) {
-		std::cerr << to_string(serverity) << " validationlayer: type " << to_string(type) << " msg: " << pCallbackData->pMessage << std::endl;
-	}
+	
+	//ERROR_MSG("%s validationlayer: type %s msg: %s \n", to_string(serverity), to_string(type), pCallbackData->pMessage);
+	std::cerr << to_string(serverity) << " validationlayer: type " << to_string(type) << " msg: " << pCallbackData->pMessage << std::endl;
+	
 	return vk::False;
 }
 
@@ -1398,21 +1519,21 @@ vk::PresentModeKHR renderer::chooseSwapPresentMode(std::vector<vk::PresentModeKH
 		return std::ranges::any_of(availablePresentModes, [mode](auto v) { return v == mode; });
 	};
 	
-	std::cout << "choosing present mode: ";
+	INFO_MSG("choosing present mode: ");
 
 	if (vsync) {
-		std::cout << "vsync" << std::endl;
+		INFO_MSG("vsync");
 		return vk::PresentModeKHR::eFifo;
 	}
-	if (has(vk::PresentModeKHR::eImmediate)) {
-		std::cout << "Immediate" << std::endl;
-		return vk::PresentModeKHR::eImmediate;
-	}
 	if (has(vk::PresentModeKHR::eMailbox)) {
-		std::cout << "Mailbox" << std::endl;
+		INFO_MSG("Mailbox");
 		return vk::PresentModeKHR::eMailbox;
 	}
-	std::cout << "default(fifo)" << std::endl;
+	if (has(vk::PresentModeKHR::eImmediate)) {
+		INFO_MSG("Immediate");
+		return vk::PresentModeKHR::eImmediate;
+	}
+	INFO_MSG("default(fifo)");
 	return vk::PresentModeKHR::eFifo;
 }
 
@@ -1444,7 +1565,7 @@ uint32_t renderer::chooseSwapMinImageCount(vk::SurfaceCapabilitiesKHR const& sur
 	return minImageCount;
 }
 
-vk::ArrayWrapper1D<char, 256Ui64> renderer::getDeviceName() const {
+vk::ArrayWrapper1D<char, vk::MaxPhysicalDeviceNameSize> renderer::getDeviceName() const {
 	return deviceName;
 }
 

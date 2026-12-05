@@ -15,6 +15,12 @@
 #include <filesystem>
 #include <unordered_map>
 #include <map>
+#include <functional>
+#include <cstdarg>
+
+#define RENDERER_SERVERITY_INFO 0
+#define RENDERER_SERVERITY_WARN 1
+#define RENDERER_SERVERITY_ERROR 2
 
 constexpr int MAX_OBJECTS = 3;
 
@@ -34,6 +40,7 @@ constexpr int MAX_OBJECTS = 3;
 import vulkan_hpp
 #endif
 
+#define GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
@@ -66,13 +73,32 @@ namespace render {
 		glm::vec3 rot;
 		glm::vec3 scale;
 
+		std::filesystem::path objectPath{};
+		std::filesystem::path texturePath{};
+
 		std::vector<vk::raii::Buffer> uniformBuffers;
 		std::vector<vk::raii::DeviceMemory> uniformBuffersMemory;
 		std::vector<void*> uniformBuffersMapped;
 
 		std::vector<vk::raii::DescriptorSet> descriptorSets;
 
+		vk::raii::Buffer vertexBuffer{ nullptr };
+		vk::raii::Buffer indexBuffer{ nullptr };
+
+		std::vector<uint32_t> indices{};
+		std::vector<Vertex> vertices{};
+
+		vk::raii::DeviceMemory vertexBufferMemory{ nullptr };
+		vk::raii::DeviceMemory indexBufferMemory{ nullptr };
+
+		vk::raii::Image textureImage{ nullptr };
+		vk::raii::DeviceMemory textureImageMemory{ nullptr };
+		vk::raii::ImageView textureImageView{ nullptr };
+
 		glm::mat4 getModelMatrix() const;
+
+
+		bool loaded{};
 	};
 }
 
@@ -82,6 +108,10 @@ struct gameObject {
 	glm::vec3 scale;
 
 	glm::mat4 getModelMatrix() const;
+
+	std::filesystem::path objectPath{};
+	std::filesystem::path texturePath{};
+	bool loaded{};
 };
 
 class renderer {
@@ -100,32 +130,36 @@ public:
 
 	~renderer() = default;
 
-	vk::ArrayWrapper1D<char, 256Ui64> getDeviceName() const;
+	vk::ArrayWrapper1D<char, vk::MaxPhysicalDeviceNameSize> getDeviceName() const;
 
 	vk::Extent2D getSwapChainExtent() const;
 
 	void setVsync(bool Invsync);
 
-	void addGameObject(gameObject& obj);
+	void addGameObject(gameObject& obj, std::string name);
 
-	void changeObject(uint32_t objectIndex, glm::vec3 irot, glm::vec3 ipos, glm::vec3 iscale);
+	void setObject(std::string name, glm::vec3 irot, glm::vec3 ipos, glm::vec3 iscale);
 
-	void transformObject(uint32_t objectIndex, glm::vec3 rot, glm::vec3 pos, glm::vec3 scale);
+	void transformObject(std::string name, glm::vec3 rot, glm::vec3 pos, glm::vec3 scale);
+
+	void setLogger(std::function<void(std::string info, int severity)> logger);
 
 private:
 	void initWindow();
 
 	static void framebufferResizeCallback(GLFWwindow* window, int width, int height);
 
-	void load(std::filesystem::path models, std::filesystem::path textures);
-
 	void loadModel();
+
+	void loadObjectModel(render::gameObject& obj);
 
 	vk::Format findDepthFormat();
 
 	vk::Format findSupportedFormat(const std::vector<vk::Format>& candidates, vk::ImageTiling tiling, vk::FormatFeatureFlags features);
 
 	void createDepthResources();
+
+	void createObjectTextureImageView(render::gameObject& obj);
 
 	void createTextureSampler();
 
@@ -141,6 +175,8 @@ private:
 
 	void createTextureImage();
 
+	void createObjectTextureImage(render::gameObject& obj);
+
 	std::pair<vk::raii::Image, vk::raii::DeviceMemory> createImage(uint32_t width, uint32_t height, uint32_t mipLevels, vk::SampleCountFlagBits numSamples, vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::MemoryPropertyFlags properties);
 
 	void createDescriptorSets();
@@ -153,6 +189,8 @@ private:
 
 	void createDescriptorSetLayout();
 
+	void createObjectIndexBuffer(render::gameObject& obj);
+
 	void createIndexBuffer();
 
 	void recordCommandBuffer(uint32_t imageIndex);
@@ -160,6 +198,8 @@ private:
 	std::pair<vk::raii::Buffer, vk::raii::DeviceMemory> createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, vk::MemoryPropertyFlags properties);
 
 	uint32_t findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties);
+
+	void createObjectVertexBuffer(render::gameObject& obj);
 
 	void createVertexBuffer();
 
@@ -232,6 +272,12 @@ private:
 
 	void createColorResources();
 
+	void INFO_MSG(const char* format, ...);
+	void ERROR_MSG(const char* format, ...);
+	void WARN_MSG(const char* format, ...);
+
+	std::function<void(std::string, int severity)> logger{};
+
 private:
 	std::vector<std::filesystem::path> modelsToload{};
 	std::vector<std::filesystem::path> texturesToLoad{};
@@ -269,10 +315,10 @@ private:
 	std::vector<vk::raii::Semaphore> renderFinishedSemaphores{};
 	std::vector<vk::raii::Fence> inFlightFences{};
 
-	vk::raii::Buffer vertexBuffer{ nullptr };
-	vk::raii::DeviceMemory vertexBufferMemory{ nullptr };
-	vk::raii::Buffer indexBuffer{ nullptr };
-	vk::raii::DeviceMemory indexBufferMemory{ nullptr };
+	//vk::raii::Buffer vertexBuffer{ nullptr };
+	//vk::raii::DeviceMemory vertexBufferMemory{ nullptr };
+	//vk::raii::Buffer indexBuffer{ nullptr };
+	//vk::raii::DeviceMemory indexBufferMemory{ nullptr };
 
 	std::vector<vk::raii::Buffer> uniformBuffers{};
 	std::vector<vk::raii::DeviceMemory> uniformBuffersMemory{};
@@ -281,20 +327,20 @@ private:
 	vk::raii::DescriptorPool descriptorPool{ nullptr };
 	std::vector<vk::raii::DescriptorSet> descriptorSets{};
 
-	vk::raii::Image textureImage{ nullptr };
-	vk::raii::DeviceMemory textureImageMemory{ nullptr };
-	vk::raii::ImageView textureImageView{ nullptr };
+	//vk::raii::Image textureImage{ nullptr };
+	//vk::raii::DeviceMemory textureImageMemory{ nullptr };
+	//vk::raii::ImageView textureImageView{ nullptr };
 	vk::raii::Sampler textureSampler{ nullptr };
 
 	vk::raii::Image depthImage{ nullptr };
 	vk::raii::DeviceMemory depthImageMemory{ nullptr };
 	vk::raii::ImageView depthImageView{ nullptr };
 
-	std::vector<Vertex> vertices{};
+	//std::vector<Vertex> vertices{};
 
-	std::vector<uint32_t> indices{};
+	//std::vector<uint32_t> indices{};
 
-	vk::ArrayWrapper1D<char, 256Ui64> deviceName;
+	vk::ArrayWrapper1D<char, vk::MaxPhysicalDeviceNameSize> deviceName;
 
 	uint32_t mipLevels{ 1 };
 
@@ -304,8 +350,11 @@ private:
 	vk::raii::DeviceMemory colorImageMemory{ nullptr };
 	vk::raii::ImageView colorImageView{ nullptr };
 
-	std::vector<render::gameObject> gameObjects;
+	std::vector<render::gameObject> gameObjects{};
+	std::map<std::string, uint32_t> gameObjectKeys{};
 
 	bool vsync{ true };
 	bool vulkanInited{ false };
+
+	bool loggingEnabled{ false };
 };

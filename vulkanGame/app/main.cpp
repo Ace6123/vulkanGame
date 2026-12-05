@@ -7,6 +7,7 @@
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/hash.hpp>
 
+#define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
 #include <vector>
@@ -53,22 +54,30 @@ public:
 		gameObject1.pos = { 0.0f, 0.0f, 0.0f };
 		gameObject1.rot = { 0.0f, 0.0f, 0.0f };
 		gameObject1.scale = { 1.0f, 1.0f, 1.0f };
+		gameObject1.objectPath = "textures/monkey.obj";
+		gameObject1.texturePath = "textures/monkey.png";
 
 		gameObject gameObject2{};
 		gameObject2.pos = { -2.0f, 0.0f, -1.0f };
 		gameObject2.rot = { 0.0f, glm::radians(45.0f), 0.0f };
 		gameObject2.scale = { 0.75f, 0.75f, 0.75f };
+		gameObject2.objectPath = "textures/monkey.obj";
+		gameObject2.texturePath = "textures/monkey.png";
 
 		gameObject gameObject3{};
 		gameObject3.pos = { 2.0f, 0.0f, -1.0f };
 		gameObject3.rot = { 0.0f, glm::radians(-45.0f), 0.0f };
 		gameObject3.scale = { 0.75f, 0.75f, 0.75f };
+		gameObject3.objectPath = "textures/monkey.obj";
+		gameObject3.texturePath = "textures/monkey.png";
 
-		Renderer->addGameObject(gameObject1);
-		Renderer->addGameObject(gameObject2);
-		Renderer->addGameObject(gameObject3);
+		Renderer->addGameObject(gameObject1, "bob");
+		Renderer->addGameObject(gameObject2, "timothy");
+		Renderer->addGameObject(gameObject3, "jerry");
 
-		Renderer->setVsync(true);
+		Renderer->setLogger(log);
+
+		Renderer->setVsync(false);
 
 		Renderer->setWindow(window);
 
@@ -79,10 +88,12 @@ public:
 		gameObject gameObject4{
 			.pos = { -4.0f, 0.0f, 2.0f },
 			.rot = { glm::radians(90.0f), 0.0f, 0.0f },
-			.scale = { 2.0f, 2.0f, 2.0f }
+			.scale = { 2.0f, 2.0f, 2.0f },
+			.objectPath = "textures/monkey.obj",
+			.texturePath = "textures/monkey.png"
 		};
 
-		Renderer->addGameObject(gameObject4);
+		Renderer->addGameObject(gameObject4, "joe");
 
 		mainLoop();
 
@@ -98,6 +109,10 @@ public:
 	static void framebufferResizeCallback(GLFWwindow* window, int width, int height) {
 		auto app = reinterpret_cast<renderer*>(glfwGetWindowUserPointer(window));
 		app->frameBufferResized = true;
+	}
+
+	static void log(std::string message, int severity) {
+		std::cout << message << std::endl;
 	}
 
 	
@@ -246,13 +261,13 @@ private:
 			ubo.model = glm::mat4(1.0f);
 			ubo.view = glm::lookAt(cameraPos, cameraPos + cameraFront, cameraUp);
 			ubo.proj = glm::perspective(glm::radians(45.0f), static_cast<float>(Renderer->getSwapChainExtent().width) / static_cast<float>(Renderer->getSwapChainExtent().height), 0.1f, 10000000000000000.0f);
-			
+
 			ubo.normalMatrix = glm::transpose(glm::inverse(ubo.model));
 			ubo.proj[1][1] *= -1;
 			glm::vec3 dir = glm::normalize(glm::vec3(-cameraFront.x, -cameraFront.y, -cameraFront.z));
 			ubo.lightDir = glm::vec4(dir, 0.0f);
 			Renderer->drawFrame(ubo);
-			Renderer->transformObject(0, glm::vec3(0.05f) * delta, glm::vec3(0.01f, 0.0f, 0.0f) * delta, glm::vec3(-0.001f) * delta);
+			Renderer->transformObject("joe", glm::vec3(0.01f) * delta, glm::vec3(0.0f)* delta, glm::vec3(0.0f)* delta);
 		}
 	}
 
@@ -271,10 +286,6 @@ private:
 };
 
 int main() {
-
-	std::stringstream buffer;
-	std::streambuf* oldCoutBuffer = std::cerr.rdbuf(buffer.rdbuf());
-
 	game app;
 	try {
 		app.run();
@@ -286,13 +297,7 @@ int main() {
 		errorFile.close();
 	}
 
-	std::cout.rdbuf(oldCoutBuffer);
-	std::string capturedText = buffer.str();
-	if (capturedText.length() != 0) {
-		std::ofstream errorFile("error.txt");
-		errorFile << capturedText;
-		errorFile.close();
-	}
+	std::cin.get();
 
 	return EXIT_SUCCESS;
 }
