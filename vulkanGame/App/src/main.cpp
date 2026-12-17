@@ -1,4 +1,4 @@
-#include "renderer.h"
+#include "Core/renderer.h"
 
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 #include <glm/glm.hpp>
@@ -16,13 +16,15 @@
 
 constexpr uint32_t WIDTH = 640;
 constexpr uint32_t HEIGHT = 480;
-
+std::fstream outputFile{ "outputFile.txt", std::ios::out };
 class game {
 public:
 	void run() {
+		const auto now = std::chrono::system_clock::now();
+		const std::chrono::seconds timeSinceEpoch = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch());
+		std::cout << "timestamp" << timeSinceEpoch << std::endl;
 		glfwInit();
-
-		Renderer = new renderer();
+		Renderer = new vlkrd::renderer();
 
 		GLFWmonitor* monitor = glfwGetPrimaryMonitor();
 
@@ -50,21 +52,21 @@ public:
  
 		lastTime = std::chrono::steady_clock::now();
 
-		gameObject gameObject1{};
+		vlkrd::gameObject gameObject1{};
 		gameObject1.pos = { 0.0f, 0.0f, 0.0f };
 		gameObject1.rot = { 0.0f, 0.0f, 0.0f };
 		gameObject1.scale = { 1.0f, 1.0f, 1.0f };
 		gameObject1.objectPath = "textures/monkey.obj";
 		gameObject1.texturePath = "textures/monkey.png";
 
-		gameObject gameObject2{};
+		vlkrd::gameObject gameObject2{};
 		gameObject2.pos = { -2.0f, 0.0f, -1.0f };
 		gameObject2.rot = { 0.0f, glm::radians(45.0f), 0.0f };
 		gameObject2.scale = { 0.75f, 0.75f, 0.75f };
 		gameObject2.objectPath = "textures/monkey.obj";
 		gameObject2.texturePath = "textures/monkey.png";
 
-		gameObject gameObject3{};
+		vlkrd::gameObject gameObject3{};
 		gameObject3.pos = { 2.0f, 0.0f, -1.0f };
 		gameObject3.rot = { 0.0f, glm::radians(-45.0f), 0.0f };
 		gameObject3.scale = { 0.75f, 0.75f, 0.75f };
@@ -75,7 +77,7 @@ public:
 		Renderer->addGameObject(gameObject2, "timothy");
 		Renderer->addGameObject(gameObject3, "jerry");
 
-		Renderer->setLogger(log);
+		vlkrd::setLogger(log);
 
 		Renderer->setVsync(false);
 
@@ -85,7 +87,7 @@ public:
 
 		std::cout << Renderer->getDeviceName() << std::endl;
 
-		gameObject gameObject4{
+		vlkrd::gameObject gameObject4{
 			.pos = { -4.0f, 0.0f, 2.0f },
 			.rot = { glm::radians(90.0f), 0.0f, 0.0f },
 			.scale = { 2.0f, 2.0f, 2.0f },
@@ -107,18 +109,18 @@ public:
 	}
 
 	static void framebufferResizeCallback(GLFWwindow* window, int width, int height) {
-		auto app = reinterpret_cast<renderer*>(glfwGetWindowUserPointer(window));
+		auto app = reinterpret_cast<vlkrd::renderer*>(glfwGetWindowUserPointer(window));
 		app->frameBufferResized = true;
 	}
 
 	static void log(std::string message, int severity) {
-		std::cout << message << std::endl;
+		outputFile << message << ", severity: " << severity << std::endl;
 	}
 
 	
 private:
 	GLFWwindow* window{ nullptr };
-	renderer* Renderer{};
+	vlkrd::renderer* Renderer{};
 
 	glm::vec3 cameraPos{ 2.0f, 2.0f, 2.0f };
 	glm::vec3 cameraFront{ glm::normalize(glm::vec3(0.0f, 0.0f, 0.0f) - cameraPos) };
@@ -145,11 +147,11 @@ private:
 	int counter{ 0 };
 	bool stop{ false };
 
-	std::vector<gameObject> gameObjects;
+	std::vector<vlkrd::gameObject> gameObjects;
 
 	std::chrono::steady_clock::time_point lastTime{};
 
-	UniformBufferObject ubo{};
+	vlkrd::UniformBufferObject ubo{};
 
 	void mainLoop() {
 		while (!glfwWindowShouldClose(window)) {
@@ -290,14 +292,14 @@ int main() {
 	try {
 		app.run();
 	}
-	catch (const std::exception& e) {
-		std::cerr << e.what() << std::endl;
-		std::ofstream errorFile("error.txt");
-		errorFile << e.what();
-		errorFile.close();
+	catch (std::exception ex) {
+		outputFile << "fatal error: " << ex.what();
+		std::cerr << "there has been an error look at file " << std::filesystem::absolute(std::filesystem::path("outputFile.txt")) << " for logs" << std::endl;
 	}
+	outputFile.close();
 
 	std::cin.get();
+	
 
 	return EXIT_SUCCESS;
 }
